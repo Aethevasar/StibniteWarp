@@ -288,20 +288,34 @@ fn main() {
                 if !silent { ub.set_sensitive(false); ul.set_text("Проверка обновлений на GitHub..."); }
                 let (tx_u, rx_u) = mpsc::channel::<Result<(bool, String, String), String>>();
                 thread::spawn(move || {
-                    let url = ["https://github.com", "StibniteWarp/releases/latest"].concat();
-                    let out = std::process::Command::new("curl")
-                        .args(["-sS", "-f", "--max-time", "6", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: StibniteWarp", &url])
-                        .output();
-                    let res = match out {
-                        Ok(o) if o.status.success() => {
+                    let rel_url = ["https://github.com", "StibniteWarp/releases/latest"].concat();
+                    let tags_url = ["https://github.com", "StibniteWarp/tags"].concat();
+                    let cur = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let mut found: Option<(String, String)> = None;
+                    if let Ok(o) = std::process::Command::new("curl").args(["-sS", "-f", "--max-time", "5", "-H", "User-Agent: StibniteWarp", &rel_url]).output() {
+                        if o.status.success() {
                             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
                                 let tag = v["tag_name"].as_str().unwrap_or("").trim().to_string();
                                 let hurl = v["html_url"].as_str().unwrap_or("https://github.com").to_string();
-                                let cur = format!("v{}", env!("CARGO_PKG_VERSION"));
-                                if !tag.is_empty() && tag != cur { Ok((true, tag, hurl)) } else { Ok((false, cur, hurl)) }
-                            } else { Err("Некорректный ответ GitHub API".into()) }
+                                if !tag.is_empty() { found = Some((tag, hurl)); }
+                            }
                         }
-                        _ => Err("Релизы ещё не опубликованы или нет сети".into()),
+                    }
+                    if found.is_none() {
+                        if let Ok(o) = std::process::Command::new("curl").args(["-sS", "-f", "--max-time", "5", "-H", "User-Agent: StibniteWarp", &tags_url]).output() {
+                            if o.status.success() {
+                                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                                    if let Some(tag) = v.get(0).and_then(|x| x["name"].as_str()) {
+                                        found = Some((tag.trim().to_string(), "https://github.com".into()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let res = match found {
+                        Some((tag, hurl)) if tag != cur => Ok((true, tag, hurl)),
+                        Some(_) => Ok((false, cur, String::new())),
+                        None => Err("Не удалось проверить обновления (нет сети)".into()),
                     };
                     let _ = tx_u.send(res);
                 });
