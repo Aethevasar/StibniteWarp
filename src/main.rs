@@ -280,50 +280,92 @@ fn main() {
         let upd_lbl = Label::new(Some(&format!("Версия: v{}", env!("CARGO_PKG_VERSION"))));
         upd_lbl.set_hexpand(true); upd_lbl.set_halign(gtk4::Align::Start); upd_lbl.set_xalign(0.0); upd_lbl.set_wrap(true); upd_lbl.add_css_class("hint-text");
         let upd_btn = Button::with_label("Проверить обновления"); upd_btn.add_css_class("config-save-btn");
-        {
-            let ul = upd_lbl.clone(); let ub = upd_btn.clone(); let lg = add_log.clone();
-            upd_btn.connect_clicked(move |_| {
-                ub.set_sensitive(false);
-                ul.set_text("Проверка обновлений на GitHub...");
+        let found_rel: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+        let run_upd_check = {
+            let ul = upd_lbl.clone(); let ub = upd_btn.clone(); let lg = add_log.clone(); let fr = found_rel.clone(); let cf = cfg.clone();
+            move |silent: bool| {
+                if !silent { ub.set_sensitive(false); ul.set_text("Проверка обновлений на GitHub..."); }
                 let (tx_u, rx_u) = mpsc::channel::<Result<(bool, String, String), String>>();
                 thread::spawn(move || {
+                    let url = ["https://github.com", "StibniteWarp/releases/latest"].concat();
                     let out = std::process::Command::new("curl")
-                        .args(["-sS", "-f", "--max-time", "6", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: StibniteWarp", "https://github.com"])
+                        .args(["-sS", "-f", "--max-time", "6", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: StibniteWarp", &url])
                         .output();
                     let res = match out {
                         Ok(o) if o.status.success() => {
                             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
                                 let tag = v["tag_name"].as_str().unwrap_or("").trim().to_string();
-                                let url = v["html_url"].as_str().unwrap_or("https://github.com").to_string();
+                                let hurl = v["html_url"].as_str().unwrap_or("https://github.com").to_string();
                                 let cur = format!("v{}", env!("CARGO_PKG_VERSION"));
-                                if !tag.is_empty() && tag != cur { Ok((true, tag, url)) } else { Ok((false, cur, url)) }
+                                if !tag.is_empty() && tag != cur { Ok((true, tag, hurl)) } else { Ok((false, cur, hurl)) }
                             } else { Err("Некорректный ответ GitHub API".into()) }
                         }
                         _ => Err("Релизы ещё не опубликованы или нет сети".into()),
                     };
                     let _ = tx_u.send(res);
                 });
-                let ul2 = ul.clone(); let ub2 = ub.clone(); let lg2 = lg.clone();
-                glib::timeout_add_local(Duration::from_millis(120), move || {
+                let ul2 = ul.clone(); let ub2 = ub.clone(); let lg2 = lg.clone(); let fr2 = fr.clone(); let cf2 = cf.clone();
+                glib::timeout_add_local(Duration::from_millis(150), move || {
                     if let Ok(res) = rx_u.try_recv() {
                         ub2.set_sensitive(true);
                         match res {
-                            Ok((true, tag, url)) => {
-                                let msg = format!("Доступно обновление {}! (yay -Syu)", tag);
-                                ul2.set_text(&msg); lg2(&msg);
-                                let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                            Ok((true, tag, hurl)) => {
+                                *fr2.borrow_mut() = Some(hurl);
+                                let msg = format!("Доступна новая версия {}! Нажмите «Обновить сейчас»", tag);
+                                ul2.set_text(&msg); ub2.set_label("Обновить сейчас"); lg2(&msg);
+                                send_notify(cf2.borrow().notifications, "Обновление StibniteWarp", &format!("Доступна версия {} — обновите в настройках", tag));
                             }
                             Ok((false, cur, _)) => {
-                                ul2.set_text(&format!("Установлена актуальная версия {}", cur));
+                                if !silent { ul2.set_text(&format!("Установлена актуальная версия {}", cur)); }
                             }
-                            Err(e) => ul2.set_text(&e),
+                            Err(e) => {
+                                if !silent { ul2.set_text(&e); }
+                            }
                         }
                         return glib::ControlFlow::Break;
                     }
                     glib::ControlFlow::Continue
                 });
+            }
+        };
+
+        {
+            let chk = run_upd_check.clone(); let fr_c = found_rel.clone(); let ul_c = upd_lbl.clone(); let ub_c = upd_btn.clone(); let lg_c = add_log.clone();
+            upd_btn.connect_clicked(move |_| {
+                if fr_c.borrow().is_some() {
+                    ub_c.set_sensitive(false);
+                    ul_c.set_text("Скачивание и установка обновления...");
+                    lg_c("Запуск обновления StibniteWarp с GitHub...");
+                    let (tx_i, rx_i) = mpsc::channel::<Result<(), String>>();
+                    thread::spawn(move || {
+                        let script = "rm -rf /tmp/stibnitewarp-upd && git clone https://github.com /tmp/stibnitewarp-upd && cd /tmp/stibnitewarp-upd && cargo build --release && pkexec install -Dm755 target/release/stibnitewarp /usr/bin/stibnitewarp && rm -rf /tmp/stibnitewarp-upd";
+                        let st = std::process::Command::new("sh").args(["-c", script]).status();
+                        let _ = tx_i.send(match st { Ok(s) if s.success() => Ok(()), _ => Err("Ошибка установки обновления".into()) });
+                    });
+                    let ul2 = ul_c.clone(); let ub2 = ub_c.clone(); let lg2 = lg_c.clone();
+                    glib::timeout_add_local(Duration::from_millis(200), move || {
+                        if let Ok(res) = rx_i.try_recv() {
+                            ub2.set_sensitive(true);
+                            match res {
+                                Ok(()) => { ul2.set_text("Обновлено! Перезапустите приложение."); ub2.set_label("Готово"); lg2("StibniteWarp успешно обновлён"); }
+                                Err(e) => { ul2.set_text(&e); lg2(&e); }
+                            }
+                            return glib::ControlFlow::Break;
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                } else {
+                    chk(false);
+                }
             });
         }
+
+        {
+            let chk_bg = run_upd_check.clone();
+            glib::timeout_add_seconds_local_once(3, move || { chk_bg(true); });
+        }
+
         upd_row.append(&upd_lbl); upd_row.append(&wrap_with_crystals(&upd_btn, st.clone()));
         set_page.append(&upd_row);
         stack.add_titled(&set_page, Some("settings"), "Настройки");
