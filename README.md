@@ -44,14 +44,14 @@
 
 ### 1. Arch Linux (в одну команду)
 ```bash
-git clone https://github.com /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
+git clone https://github.com/Aethevasar/StibniteWarp.git /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
 ```
 *(Примечание: публикация в AUR через `yay -S stibnitewarp` будет добавлена после возобновления регистрации новых аккаунтов на `aur.archlinux.org`; готовые `PKGBUILD` и `.SRCINFO` уже включены в репозиторий).*
 
 ### 2. Сборка из исходников (Debian / Ubuntu / Fedora)
 Установите системные зависимости (`gtk4`, `pango`, `dbus`, `curl`, `libnotify`, `amneziawg-tools`, `rust`, `cargo`), затем:
 ```bash
-git clone https://github.com
+git clone https://github.com/Aethevasar/StibniteWarp.git
 cd StibniteWarp
 cargo build --release
 sudo install -Dm755 target/release/stibnitewarp /usr/bin/stibnitewarp
@@ -69,7 +69,7 @@ sudo install -Dm644 stibnitewarp.desktop /usr/share/applications/stibnitewarp.de
 1. **Через интерфейс**: откройте вкладку **«Настройки»** -> нажмите **«Обновить сейчас»** (потребуется подтверждение прав администратора для установки нового бинарника в `/usr/bin/stibnitewarp`).
 2. **Вручную из репозитория**:
 ```bash
-git clone https://github.com /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
+git clone https://github.com/Aethevasar/StibniteWarp.git /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
 ```
 
 ---
