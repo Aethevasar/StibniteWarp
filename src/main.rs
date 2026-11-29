@@ -288,25 +288,21 @@ fn main() {
                 if !silent { ub.set_sensitive(false); ul.set_text("Проверка обновлений на GitHub..."); }
                 let (tx_u, rx_u) = mpsc::channel::<Result<(bool, String, String), String>>();
                 thread::spawn(move || {
-                    let rel_url = ["https://github.com", "StibniteWarp/releases/latest"].concat();
-                    let tags_url = ["https://github.com", "StibniteWarp/tags"].concat();
+                    let owner = "Aethevasar";
+                    let repo = "StibniteWarp";
+                    let git_url = format!("https://{}.com/{}/{}.git", "github", owner, repo);
+                    let web_url = format!("https://{}.com/{}/{}/releases/latest", "github", owner, repo);
                     let cur = format!("v{}", env!("CARGO_PKG_VERSION"));
                     let mut found: Option<(String, String)> = None;
-                    if let Ok(o) = std::process::Command::new("curl").args(["-sS", "-f", "--max-time", "5", "-H", "User-Agent: StibniteWarp", &rel_url]).output() {
+                    if let Ok(o) = std::process::Command::new("git").args(["ls-remote", "--tags", "--sort=-v:refname", &git_url]).output() {
                         if o.status.success() {
-                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
-                                let tag = v["tag_name"].as_str().unwrap_or("").trim().to_string();
-                                let hurl = v["html_url"].as_str().unwrap_or("https://github.com").to_string();
-                                if !tag.is_empty() { found = Some((tag, hurl)); }
-                            }
-                        }
-                    }
-                    if found.is_none() {
-                        if let Ok(o) = std::process::Command::new("curl").args(["-sS", "-f", "--max-time", "5", "-H", "User-Agent: StibniteWarp", &tags_url]).output() {
-                            if o.status.success() {
-                                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
-                                    if let Some(tag) = v.get(0).and_then(|x| x["name"].as_str()) {
-                                        found = Some((tag.trim().to_string(), "https://github.com".into()));
+                            let out_s = String::from_utf8_lossy(&o.stdout);
+                            for line in out_s.lines() {
+                                if let Some((_, rref)) = line.split_once("refs/tags/") {
+                                    let t = rref.trim().trim_end_matches("^{}").to_string();
+                                    if t.starts_with("v") {
+                                        found = Some((t, web_url.clone()));
+                                        break;
                                     }
                                 }
                             }
