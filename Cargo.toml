@@ -1,0 +1,22 @@
+[package]
+name = "stibnitewarp"
+version = "0.7.1"
+edition = "2021"
+
+[dependencies]
+pangocairo = "0.20"
+gtk4 = { version = "0.9", features = ["v4_10"] }
+ksni = "0.2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dirs = "5.0"
+chrono = "0.4"
+regex = "1.11"
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
