@@ -1,3 +1,4 @@
+# Maintainer: Aethevasar <Aethevasar@://github.com>
 pkgname=stibnitewarp
 pkgver=0.7.0
 pkgrel=1
@@ -9,14 +10,16 @@ depends=("gtk4" "pango" "dbus" "amneziawg-tools" "curl" "libnotify")
 makedepends=("rust" "cargo" "pkgconf")
 optdepends=("zapret: DPI bypass before tunnel startup")
 install=stibnitewarp.install
+source=("$pkgname-$pkgver.tar.gz::https://github.com/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=("SKIP")
 
 build() {
-    cd "$startdir"
-    cargo build --release
+    cd "$srcdir/StibniteWarp-$pkgver"
+    cargo build --release --locked
 }
 
 package() {
-    cd "$startdir"
+    cd "$srcdir/StibniteWarp-$pkgver"
     install -Dm755 "target/release/stibnitewarp" "$pkgdir/usr/bin/stibnitewarp"
     install -Dm644 "assets/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png"
     install -Dm644 "stibnitewarp.desktop" "$pkgdir/usr/share/applications/stibnitewarp.desktop"
