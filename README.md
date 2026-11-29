@@ -61,6 +61,19 @@ sudo install -Dm644 stibnitewarp.desktop /usr/share/applications/stibnitewarp.de
 
 ---
 
+## Обновление
+
+Приложение автоматически проверяет наличие новых релизов на GitHub при запуске и отправляет системное уведомление при выходе новой версии.
+
+Обновиться можно двумя способами:
+1. **Через интерфейс**: откройте вкладку **«Настройки»** -> нажмите **«Обновить сейчас»** (потребуется подтверждение прав администратора для установки нового бинарника в `/usr/bin/stibnitewarp`).
+2. **Вручную из репозитория**:
+```bash
+git clone https://github.com /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
+```
+
+---
+
 ## Настройка Hyprland и Waybar
 
 Для корректного отображения компактного плавающего окна в **Hyprland** добавьте в `~/.config/hypr/hyprland.conf`:
