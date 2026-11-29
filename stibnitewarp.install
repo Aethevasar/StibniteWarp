@@ -1,0 +1,9 @@
+post_install() {
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    echo ">>> StibniteWarp installed! Optional Hyprland float rule:"
+    echo ">>> windowrulev2 = float, title:^(StibniteWarp).*"
+}
+
+post_upgrade() {
+    post_install
+}

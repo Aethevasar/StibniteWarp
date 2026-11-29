@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=StibniteWarp
+Comment=AmneziaWG & Cloudflare WARP client with Zapret DPI bypass
+Exec=stibnitewarp
+Icon=stibnitewarp
+Terminal=false
+Type=Application
+Categories=Network;VPN;
+Keywords=vpn;warp;wireguard;amneziawg;zapret;
