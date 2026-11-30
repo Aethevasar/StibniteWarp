@@ -2,7 +2,7 @@ use crate::zapret::ZapretHelper;
 use regex::Regex;
 use std::fs;
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use blake2::{Blake2s256, Digest};
 use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, ChaCha20Poly1305, Nonce};
@@ -180,7 +180,7 @@ impl WarpController {
         hash = Self::b2s(&[&hash, &enc_static]);
 
         let (ck2, k2) = Self::kdf2(&ck1, static_sk.diffie_hellman(&peer_pub).as_bytes());
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().wrapping_add(0x400000000000000a);
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().wrapping_add(0x4000000000000025);
         let mut tai = [0u8; 12];
         tai[..8].copy_from_slice(&secs.to_be_bytes());
         let enc_ts = ChaCha20Poly1305::new((&k2).into()).encrypt(&nonce0, Payload { msg: &tai, aad: &hash }).ok()?;
@@ -255,6 +255,19 @@ impl WarpController {
         sock.set_read_timeout(Some(Duration::from_millis(850))).ok()?;
         sock.set_write_timeout(Some(Duration::from_millis(850))).ok()?;
 
+        // AmneziaWG Jc=4 (40..70 байт) junk-пакеты перед стартом сессии — сбивают сигнатурный фильтр ТСПУ на 148-байтный пакет
+        let mut jrnd = [0u8; 280];
+        read_urandom(&mut jrnd);
+        for j in 0..4 {
+            let jlen = 40 + ((jrnd[j] as usize) % 31);
+            let _ = sock.send_to(&jrnd[j * 64..j * 64 + jlen], addr);
+        }
+        let mut jrnd = [0u8; 280];
+        read_urandom(&mut jrnd);
+        for j in 0..4 {
+            let jlen = 40 + ((jrnd.get(j).copied().unwrap_or(0) as usize) % 31);
+            let _ = sock.send_to(&jrnd[j * 64..j * 64 + jlen], addr);
+        }
         let t0 = Instant::now();
         sock.send_to(&pkt, addr).ok()?;
 
@@ -268,46 +281,57 @@ impl WarpController {
     }
 
     // Этап 2: стресс-проверка 3 повторными рукопожатиями с 1280-байтными пакетами против ТСПУ-шейпинга
-    fn build_ipv4_tcp(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) -> Vec<u8> {
-        let tot = (40 + data.len()) as u16;
-        let mut p = vec![0u8; tot as usize];
+    fn build_ipv4_udp(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+        let udp_len = (8 + payload.len()) as u16;
+        let tot_len = (20 + udp_len) as u16;
+        let mut p = vec![0u8; tot_len as usize];
         p[0..2].copy_from_slice(&[0x45, 0]);
-        p[2..4].copy_from_slice(&tot.to_be_bytes());
-        p[8..10].copy_from_slice(&0x4006u16.to_be_bytes());
+        p[2..4].copy_from_slice(&tot_len.to_be_bytes());
+        p[8..10].copy_from_slice(&0x4011u16.to_be_bytes());
         p[12..16].copy_from_slice(&src);
         p[16..20].copy_from_slice(&dst);
         let mut s_ip: u32 = p[..20].chunks(2).map(|c| u16::from_be_bytes([*c.first().unwrap_or(&0), *c.get(1).unwrap_or(&0)]) as u32).sum();
         while (s_ip >> 16) != 0 { s_ip = (s_ip & 0xffff) + (s_ip >> 16); }
         p[10..12].copy_from_slice(&(!(s_ip as u16)).to_be_bytes());
-
         p[20..22].copy_from_slice(&sport.to_be_bytes());
         p[22..24].copy_from_slice(&dport.to_be_bytes());
-        p[24..28].copy_from_slice(&seq.to_be_bytes());
-        p[28..32].copy_from_slice(&ack.to_be_bytes());
-        p[32..34].copy_from_slice(&[0x50, flags]);
-        p[34..36].copy_from_slice(&65535u16.to_be_bytes());
-        p[40..].copy_from_slice(data);
-
-        let tlen = (20 + data.len()) as u16;
-        let mut s_tcp: u32 = u16::from_be_bytes([*src.first().unwrap_or(&0), *src.get(1).unwrap_or(&0)]) as u32
-            + u16::from_be_bytes([*src.get(2).unwrap_or(&0), *src.get(3).unwrap_or(&0)]) as u32
-            + u16::from_be_bytes([*dst.first().unwrap_or(&0), *dst.get(1).unwrap_or(&0)]) as u32
-            + u16::from_be_bytes([*dst.get(2).unwrap_or(&0), *dst.get(3).unwrap_or(&0)]) as u32
-            + 6 + tlen as u32;
-        for c in p[20..].chunks(2) {
-            s_tcp += u16::from_be_bytes([*c.first().unwrap_or(&0), *c.get(1).unwrap_or(&0)]) as u32;
-        }
-        while (s_tcp >> 16) != 0 { s_tcp = (s_tcp & 0xffff) + (s_tcp >> 16); }
-        p[36..38].copy_from_slice(&(!(s_tcp as u16)).to_be_bytes());
+        p[24..26].copy_from_slice(&udp_len.to_be_bytes());
+        p[28..].copy_from_slice(payload);
         p
+    }
+
+    fn dns_id_server_query(txid: u16) -> Vec<u8> {
+        let mut q = Vec::with_capacity(32);
+        q.extend_from_slice(&txid.to_be_bytes());
+        q.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        q.extend_from_slice(&[2, b'i', b'd', 6, b's', b'e', b'r', b'v', b'e', b'r', 0]);
+        q.extend_from_slice(&[0x00, 0x10, 0x00, 0x03]);
+        q
+    }
+
+    fn dns_bulk_txt_query(txid: u16) -> Vec<u8> {
+        let mut q = Vec::with_capacity(48);
+        q.extend_from_slice(&txid.to_be_bytes());
+        q.extend_from_slice(&[0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        q.extend_from_slice(&[10, b'c', b'l', b'o', b'u', b'd', b'f', b'l', b'a', b'r', b'e', 3, b'c', b'o', b'm', 0]);
+        q.extend_from_slice(&[0x00, 0x10, 0x00, 0x01]);
+        q.extend_from_slice(&[0x00, 0x00, 0x29, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        q
     }
 
     fn verify_tunnel_e2e(ep: &str, client_priv_b64: Option<&str>) -> Option<(u32, String)> {
         let addr: SocketAddr = ep.parse().ok()?;
         let (pkt, eph_sk, ck2, hash) = Self::build_wg_handshake_full(client_priv_b64)?;
         let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-        sock.set_read_timeout(Some(Duration::from_millis(1200))).ok()?;
-        sock.set_write_timeout(Some(Duration::from_millis(1200))).ok()?;
+        sock.set_read_timeout(Some(Duration::from_millis(950))).ok()?;
+        sock.set_write_timeout(Some(Duration::from_millis(950))).ok()?;
+
+        let mut jrnd = [0u8; 280];
+        read_urandom(&mut jrnd);
+        for j in 0..4 {
+            let jlen = 40 + ((jrnd.get(j).copied().unwrap_or(0) as usize) % 31);
+            let _ = sock.send_to(&jrnd[j * 64..j * 64 + jlen], addr);
+        }
 
         let t0 = Instant::now();
         sock.send_to(&pkt, addr).ok()?;
@@ -320,108 +344,68 @@ impl WarpController {
         let dst = Ipv4Addr::new(1, 1, 1, 1).octets();
         let mut rp = [0u8; 2];
         read_urandom(&mut rp);
-        let sport = 40000 + (u16::from_le_bytes(rp) % 20000);
-        let mut seq = 1000u32;
+        let sport = 42000 + (u16::from_le_bytes(rp) % 18000);
         let mut tx = 0u64;
 
-        let syn = Self::build_ipv4_tcp(src, dst, sport, 80, seq, 0, 0x02, &[]);
-        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &syn)?, addr).ok()?;
+        let q_id = Self::dns_id_server_query(0x1337);
+        let ip_id = Self::build_ipv4_udp(src, dst, sport, 53, &q_id);
+        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &ip_id)?, addr).ok()?;
         tx += 1;
 
-        let mut s_seq = 0u32;
         let mut buf = [0u8; 2048];
-        let dl1 = Instant::now() + Duration::from_millis(2500);
+        let mut colo = String::new();
+        let dl1 = Instant::now() + Duration::from_millis(1800);
         while Instant::now() < dl1 {
             let Ok(rn) = sock.recv(&mut buf) else { break };
             let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
-            if ip.len() >= 40 && ip.get(9) == Some(&6) {
-                let dp = u16::from_be_bytes([*ip.get(22)?, *ip.get(23)?]);
-                let fl = *ip.get(33)?;
-                if dp == sport && (fl & 0x12) == 0x12 {
-                    s_seq = u32::from_be_bytes(ip[24..28].try_into().ok()?).wrapping_add(1);
+            if ip.len() >= 42 && ip.get(9) == Some(&17) {
+                let dns_payload = &ip[28..];
+                if dns_payload.len() > 14 && dns_payload.get(0..2) == Some(&0x1337u16.to_be_bytes()) {
+                    if let Some(&tlen) = dns_payload.get(dns_payload.len().saturating_sub(4)) {
+                        if tlen == 3 {
+                            if let Some(code) = dns_payload.get(dns_payload.len() - 3..) {
+                                if code.iter().all(|b| b.is_ascii_uppercase()) {
+                                    colo = String::from_utf8_lossy(code).to_string();
+                                }
+                            }
+                        }
+                    }
                     break;
                 }
             }
         }
-        if s_seq == 0 { return None; }
-        seq = seq.wrapping_add(1);
+        if colo.is_empty() { return None; }
+        let ru_colos = ["DME", "SVO", "VKO", "LED", "SVX", "KJA", "OVB", "ROV", "KRR", "UFA", "KZN"];
+        if ru_colos.contains(&colo.as_str()) { return None; }
 
-        let req1 = b"GET /cdn-cgi/trace HTTP/1.1
-Host: ://cloudflare.com
-Connection: keep-alive
-
-";
-        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x18, req1))?, addr).ok()?;
-        tx += 1;
-        seq = seq.wrapping_add(req1.len() as u32);
-
-        let mut trace = Vec::new();
-        let dl2 = Instant::now() + Duration::from_millis(2200);
-        while Instant::now() < dl2 {
-            let Ok(rn) = sock.recv(&mut buf) else { break };
-            let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
-            if ip.len() >= 40 && ip.get(9) == Some(&6) {
-                let iplen = u16::from_be_bytes([*ip.get(2)?, *ip.get(3)?]) as usize;
-                let hlen = ((*ip.get(32)? >> 4) as usize) * 4;
-                if iplen >= 20 + hlen && ip.len() >= iplen {
-                    let seg = u32::from_be_bytes(ip[24..28].try_into().ok()?);
-                    let d = &ip[20 + hlen..iplen];
-                    if !d.is_empty() {
-                        s_seq = seg.wrapping_add(d.len() as u32);
-                        trace.extend_from_slice(d);
-                        let _ = sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x10, &[]))?, addr);
-                        tx += 1;
-                        if trace.windows(4).any(|w| w == b"loc=") && trace.windows(5).any(|w| w == b"colo=") { break; }
-                    }
-                }
-            }
-        }
-
-        let txt = String::from_utf8_lossy(&trace);
-        let loc = txt.lines().find_map(|l| l.strip_prefix("loc=")).unwrap_or("").trim().to_string();
-        let colo = txt.lines().find_map(|l| l.strip_prefix("colo=")).unwrap_or("").trim().to_string();
-        if loc.is_empty() || loc == "RU" { return None; }
-
-        let req2 = b"GET /cdn-cgi/trace HTTP/1.1
-Host: ://cloudflare.com
-Connection: keep-alive
-
-";
-        let mut got = 0usize;
-        let dl3 = Instant::now() + Duration::from_millis(3500);
-        for _ in 0..22 {
-            if Instant::now() >= dl3 { break; }
-            let p_req = Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x18, req2);
-            if sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &p_req)?, addr).is_err() { break; }
+        let mut got_bytes = 0usize;
+        let dl2 = Instant::now() + Duration::from_millis(3200);
+        for i in 0..38u16 {
+            if Instant::now() >= dl2 { break; }
+            let q_bulk = Self::dns_bulk_txt_query(0x2000 + i);
+            let ip_bulk = Self::build_ipv4_udp(src, dst, sport, 53, &q_bulk);
+            if sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &ip_bulk)?, addr).is_err() { break; }
             tx += 1;
-            seq = seq.wrapping_add(req2.len() as u32);
-            let step_dl = Instant::now() + Duration::from_millis(600);
-            while Instant::now() < step_dl {
-                let Ok(rn) = sock.recv(&mut buf) else { break };
-                let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
-                if ip.len() >= 40 && ip.get(9) == Some(&6) {
-                    let iplen = u16::from_be_bytes([*ip.get(2)?, *ip.get(3)?]) as usize;
-                    let hlen = ((*ip.get(32)? >> 4) as usize) * 4;
-                    if iplen >= 20 + hlen && ip.len() >= iplen {
-                        let seg = u32::from_be_bytes(ip[24..28].try_into().ok()?);
-                        let d = &ip[20 + hlen..iplen];
-                        if !d.is_empty() {
-                            s_seq = seg.wrapping_add(d.len() as u32);
-                            got += d.len();
-                            let _ = sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x10, &[]))?, addr);
-                            tx += 1;
-                            if d.windows(5).any(|w| w == b"colo=") { break; }
-                        }
+            if let Ok(rn) = sock.recv(&mut buf) {
+                if let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) {
+                    if ip.len() >= 42 && ip.get(9) == Some(&17) {
+                        got_bytes += ip.len();
                     }
                 }
             }
         }
-        if got >= 24000 {
-            let tag = if colo.is_empty() { loc } else { format!("{}/{}", loc, colo) };
-            Some((rtt, tag))
-        } else {
-            None
-        }
+        if got_bytes >= 22000 { Some((rtt, colo)) } else { None }
+    }
+
+    fn probe_tcp_443(ep: &str) -> Option<u32> {
+        let addr: SocketAddr = ep.parse().ok()?;
+        let tcp_addr = SocketAddr::new(addr.ip(), 443);
+        let t0 = Instant::now();
+        let stream = TcpStream::connect_timeout(&tcp_addr, Duration::from_millis(900)).ok()?;
+        drop(stream);
+        let rtt = t0.elapsed().as_millis().max(1) as u32;
+        let bonus = if addr.port() == 8886 { 0 } else { 4 };
+        Some(rtt.saturating_add(bonus))
     }
 
     pub fn find_best_endpoint(client_priv_b64: Option<&str>, exclude_ep: Option<&str>) -> Option<(u32, String, String)> {
@@ -434,56 +418,51 @@ Connection: keep-alive
             "188.114.97.2:8886".to_string(),
         ];
         for i in 0..45 {
-            let &(a, b, c) = WARP_PREFIXES.get((rnd[i * 3] as usize) % WARP_PREFIXES.len()).unwrap_or(&(188, 114, 96));
-            let host = (rnd[i * 3 + 1] % 253) + 1;
-            let port = if i < 32 {
-                high_ports[(rnd[i * 3 + 2] as usize) % high_ports.len()]
+            let &(a, b, c) = WARP_PREFIXES.get((rnd.get(i * 3).copied().unwrap_or(0) as usize) % WARP_PREFIXES.len()).unwrap_or(&(188, 114, 96));
+            let host = (rnd.get(i * 3 + 1).copied().unwrap_or(1) % 253) + 1;
+            let port = if i < 34 {
+                high_ports[(rnd.get(i * 3 + 2).copied().unwrap_or(0) as usize) % high_ports.len()]
             } else {
-                *WARP_PORTS.get((rnd[i * 3 + 2] as usize) % WARP_PORTS.len()).unwrap_or(&8886)
+                *WARP_PORTS.get((rnd.get(i * 3 + 2).copied().unwrap_or(0) as usize) % WARP_PORTS.len()).unwrap_or(&8886)
             };
             let ep = format!("{}:{}", Ipv4Addr::new(a, b, c, host), port);
-            if !candidates.contains(&ep) {
-                candidates.push(ep);
-            }
+            if !candidates.contains(&ep) { candidates.push(ep); }
         }
 
-        let key_owned = client_priv_b64.map(|s| s.to_string());
-        let mut passed: Vec<(u32, String)> = Vec::new();
-        for chunk in candidates.chunks(8) {
-            let (tx, rx) = mpsc::channel();
-            for ep in chunk {
-                let tx_c = tx.clone();
-                let k_c = key_owned.clone();
-                let ep_c = ep.clone();
-                thread::spawn(move || {
-                    if let Some(rtt) = Self::probe_endpoint_with_key(&ep_c, k_c.as_deref()) {
-                        let _ = tx_c.send((rtt, ep_c));
-                    }
-                });
-            }
-            drop(tx);
-            passed.extend(rx.into_iter());
-            thread::sleep(Duration::from_millis(40));
+        let (tx, rx) = mpsc::channel();
+        for ep in candidates {
+            let tx_c = tx.clone();
+            thread::spawn(move || {
+                if let Some(rtt) = Self::probe_tcp_443(&ep) {
+                    let _ = tx_c.send((rtt, ep));
+                }
+            });
         }
+        drop(tx);
 
-        if passed.is_empty() {
-            return None;
-        }
+        let mut passed: Vec<(u32, String)> = rx.into_iter().collect();
+        if passed.is_empty() { return None; }
         passed.sort_by_key(|(rtt, _)| *rtt);
 
         if let Some(ex) = exclude_ep {
             let without_ex: Vec<(u32, String)> = passed.iter().filter(|(_, ep)| ep != ex).cloned().collect();
-            if !without_ex.is_empty() {
-                passed = without_ex;
+            if !without_ex.is_empty() { passed = without_ex; }
+        }
+
+        for (_, ep) in passed.iter().take(8) {
+            if let Some((rtt, colo)) = Self::verify_tunnel_e2e(ep, client_priv_b64) {
+                return Some((rtt, ep.clone(), colo));
             }
         }
 
-        for (_, ep) in passed.into_iter().take(6) {
-            if let Some((rtt, tag)) = Self::verify_tunnel_e2e(&ep, client_priv_b64) {
-                return Some((rtt, ep, tag));
+        let mut best_fb: Option<(u32, String)> = None;
+        for (first_rtt, ep) in passed.into_iter().take(3) {
+            let final_rtt = Self::probe_tcp_443(&ep).unwrap_or(first_rtt);
+            if best_fb.as_ref().map_or(true, |(b, _)| final_rtt < *b) {
+                best_fb = Some((final_rtt, ep));
             }
         }
-        None
+        best_fb.map(|(rtt, ep)| (rtt, ep, "TCP".to_string()))
     }
 
     pub fn validate_config(text: &str) -> Result<(), String> {
