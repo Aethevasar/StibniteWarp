@@ -39,7 +39,8 @@ git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tm
 Можно скачать готовый бинарник `stibnitewarp` со страницы [Releases](https://github.com/Aethevasar/StibniteWarp) (`chmod +x stibnitewarp && sudo mv stibnitewarp /usr/bin/`) или собрать из исходников:
 
 ~~~bash
-sudo apt update && sudo apt install -y git curl build-essential pkg-config libgtk-4-dev libpango1.0-dev libdbus-1-dev libnotify-bin amneziawg-tools cargo
+sudo add-apt-repository -y ppa:amnezia/ppa
+sudo apt update && sudo apt install -y git curl build-essential pkg-config libgtk-4-dev libpango1.0-dev libdbus-1-dev libnotify-bin amneziawg-tools amneziawg-dkms cargo
 git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/stibnitewarp
 cargo build --release
 sudo install -Dm755 target/release/stibnitewarp /usr/bin/stibnitewarp
@@ -51,8 +52,9 @@ rm -rf /tmp/stibnitewarp
 ### Fedora
 
 ~~~bash
-sudo dnf install -y git gcc pkgconf-pkg-config gtk4-devel pango-devel dbus-devel libnotify amneziawg-tools rust cargo
-git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/makepkg
+sudo dnf copr enable -y amnezia/amneziawg
+sudo dnf install -y git gcc pkgconf-pkg-config gtk4-devel pango-devel dbus-devel libnotify amneziawg-tools amneziawg-dkms rust cargo
+git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/stibnitewarp
 cargo build --release
 sudo install -Dm755 target/release/stibnitewarp /usr/bin/stibnitewarp
 sudo install -Dm644 assets/icon.png /usr/share/icons/hicolor/512x512/apps/stibnitewarp.png
