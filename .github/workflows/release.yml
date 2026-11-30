@@ -10,8 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Ubuntu binary & AppImage
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -ex
           sudo apt-get update
