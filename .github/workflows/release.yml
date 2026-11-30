@@ -55,9 +55,9 @@ jobs:
           depends=("gtk4" "pango" "dbus" "amneziawg-tools" "curl" "libnotify")
           options=(!debug)
           install=stibnitewarp.install
-          build() { cd "$startdir"; cargo build --release; }
+          build() { cd /home/builder/build; cargo build --release; }
           package() {
-            cd "$startdir"
+            cd /home/builder/build
             install -Dm755 target/release/stibnitewarp "$pkgdir/usr/bin/stibnitewarp"
             install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png"
             install -Dm644 stibnitewarp.desktop "$pkgdir/usr/share/applications/stibnitewarp.desktop"
