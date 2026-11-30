@@ -20,10 +20,11 @@ jobs:
           install -Dm644 assets/icon.png AppDir/stibnitewarp.png
           install -Dm644 stibnitewarp.desktop AppDir/stibnitewarp.desktop
           install -Dm644 stibnitewarp.desktop AppDir/usr/share/applications/stibnitewarp.desktop
+          printf "#!/bin/sh\nHERE=\"\$(dirname \"\$(readlink -f \"\${0}\")\")\"\nexport PATH=\"\${HERE}/usr/bin:\${PATH}\"\nexec \"\${HERE}/usr/bin/stibnitewarp\" \"\$@\"\n" > AppDir/AppRun
+          chmod +x AppDir/AppRun
           wget -q https://github.com
-          chmod +x linuxdeploy-x86_64.AppImage
-          ARCH=x86_64 ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir --output appimage
-          mv StibniteWarp-*.AppImage StibniteWarp-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir StibniteWarp-x86_64.AppImage
       - name: Build Arch .pkg.tar.zst
         run: |
           docker run --rm --privileged -v "$PWD:/work" -e VER="${GITHUB_REF_NAME#v}" archlinux:latest bash -c ' 
@@ -43,5 +44,5 @@ jobs:
           overwrite_files: true
           files: |
             StibniteWarp-x86_64.AppImage
-            *.pkg.tar.zst
+            stibnitewarp-0.*-x86_64.pkg.tar.zst
             target/release/stibnitewarp
