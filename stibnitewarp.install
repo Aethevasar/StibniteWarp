@@ -1,9 +1,11 @@
 post_install() {
+    resolvconf -u 2>/dev/null || true
     gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
     echo ">>> StibniteWarp installed! Optional Hyprland float rule:"
     echo ">>> windowrulev2 = float, title:^(StibniteWarp).*"
 }
 
 post_upgrade() {
+    resolvconf -u 2>/dev/null || true
     post_install
 }

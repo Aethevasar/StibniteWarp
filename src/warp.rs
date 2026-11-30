@@ -2,7 +2,7 @@ use crate::zapret::ZapretHelper;
 use regex::Regex;
 use std::fs;
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -96,42 +96,67 @@ impl WarpController {
 
     pub fn probe_endpoint(ep: &str) -> Option<u32> {
     let addr: SocketAddr = ep.parse().ok()?;
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.set_read_timeout(Some(Duration::from_millis(550))).ok()?;
-    sock.set_write_timeout(Some(Duration::from_millis(550))).ok()?;
-    // 148-байтный WireGuard Handshake Initiation (type=1) — режется ТСПУ на закрытых портах и вызывает ответ на открытых
-    let mut pkt = [0u8; 148];
-    pkt[0] = 1;
+    let tcp_addr = SocketAddr::new(addr.ip(), 443);
     let t0 = Instant::now();
-    sock.send_to(&pkt, addr).ok()?;
-    let mut buf = [0u8; 128];
-    let n = sock.recv(&mut buf).ok()?;
-    if n > 0 {
-        Some(t0.elapsed().as_millis().max(1) as u32)
-    } else {
-        None
-    }
+    let stream = TcpStream::connect_timeout(&tcp_addr, Duration::from_millis(900)).ok()?;
+    drop(stream);
+    let rtt = t0.elapsed().as_millis().max(1) as u32;
+    let bonus = if ep == "188.114.96.2:8886" { 0 } else if addr.port() == 8886 { 4 } else { 12 };
+    Some(rtt.saturating_add(bonus))
 }
 
 pub fn find_best_endpoint() -> Option<(u32, String)> {
-        let mut rnd = [0u8; 128]; read_urandom(&mut rnd);
-        let mut candidates = vec!["188.114.96.2:8886".to_string(), "188.114.96.3:8886".to_string(), "188.114.96.1:8886".to_string(), "188.114.97.2:8886".to_string()];
-        for i in 0..34 {
-            let &(a, b, c) = WARP_PREFIXES.get((rnd.get(i * 3).copied().unwrap_or(1) as usize) % WARP_PREFIXES.len()).unwrap_or(&(162, 159, 195));
-            let host = (rnd.get(i * 3 + 1).copied().unwrap_or(1) % 253) + 1;
-            let &port = WARP_PORTS.get((rnd.get(i * 3 + 2).copied().unwrap_or(2) as usize) % WARP_PORTS.len()).unwrap_or(&864);
-            let ep = format!("{}:{}", Ipv4Addr::new(a, b, c, host), port); if !candidates.contains(&ep) { candidates.push(ep); }
+    let mut candidates = vec![
+        "188.114.96.2:8886".to_string(),
+        "188.114.96.3:8886".to_string(),
+        "188.114.96.1:8886".to_string(),
+        "188.114.97.2:8886".to_string(),
+        "188.114.99.2:8886".to_string(),
+    ];
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as usize;
+
+    for i in 0..27 {
+        let (a, b, c) = WARP_PREFIXES[(now_ns.wrapping_add(i)) % WARP_PREFIXES.len()];
+        let host = ((now_ns.wrapping_add(i * 41)) % 250) + 2;
+        let port = WARP_PORTS[(now_ns.wrapping_add(i * 17)) % WARP_PORTS.len()];
+        let ep = format!("{}.{}.{}.{}:{}", a, b, c, host, port);
+        if !candidates.contains(&ep) {
+            candidates.push(ep);
         }
-        let (tx, rx) = mpsc::channel();
-        for ep in candidates { let tx_c = tx.clone(); thread::spawn(move || { if let Some(rtt) = Self::probe_endpoint(&ep) { let _ = tx_c.send((rtt, ep)); } }); }
-        drop(tx); rx.into_iter().min_by_key(|(rtt, _)| *rtt)
     }
-    pub fn validate_config(text: &str) -> Result<(), String> {
-        for req in ["[Interface]", "PrivateKey", "[Peer]", "PublicKey", "Endpoint"] { if !text.contains(req) { return Err(format!("Отсутствует {}", req)); } }
-        for line in text.lines() { let low = line.trim().to_ascii_lowercase(); if low.starts_with("preup") || low.starts_with("postup") || low.starts_with("predown") || low.starts_with("postdown") { return Err("Директивы PreUp/PostUp/PreDown/PostDown запрещены".into()); } }
-        Ok(())
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    for ep in candidates {
+        let tx_c = tx.clone();
+        std::thread::spawn(move || {
+            if let Some(rtt) = probe_endpoint(&ep) {
+                let _ = tx_c.send((rtt, ep));
+            }
+        });
     }
-    pub fn generate_warp_config(&self) -> Result<String, String> {
+    drop(tx);
+
+    let mut passed: Vec<(u32, String)> = rx.into_iter().collect();
+    if passed.is_empty() {
+        return None;
+    }
+    passed.sort_by_key(|(rtt, _)| *rtt);
+
+    // Контрольный повторный замер топ-3 кандидатов (как в warp.py)
+    let mut best: Option<(u32, String)> = None;
+    for (first_rtt, ep) in passed.into_iter().take(3) {
+        let final_rtt = probe_endpoint(&ep).unwrap_or(first_rtt);
+        if best.as_ref().map_or(true, |(b, _)| final_rtt < *b) {
+            best = Some((final_rtt, ep));
+        }
+    }
+    best
+}
+
+pub fn generate_warp_config(&self) -> Result<String, String> {
         let priv_out = Command::new("awg").arg("genkey").output().map_err(|e| format!("awg genkey: {}", e))?;
         let priv_key = String::from_utf8_lossy(&priv_out.stdout).trim().to_string();
         let mut pub_cmd = Command::new("awg").arg("pubkey").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
