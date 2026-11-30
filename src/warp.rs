@@ -209,8 +209,7 @@ impl WarpController {
         ck = Self::hmac_b2s(&ck, resp_eph.as_bytes());
         ck = Self::hmac_b2s(&ck, &[0x01]);
         hash = Self::b2s(&[&hash, resp_eph.as_bytes()]);
-        ck = Self::hmac_b2s(&ck, eph_sk.diffie_hellman(&resp_eph).as_bytes());
-        ck = Self::hmac_b2s(&ck, &[0x01]);
+        ck = Self::kdf2(&ck, eph_sk.diffie_hellman(&resp_eph).as_bytes()).0;
 
         let mut sk_bytes = [0u8; 32];
         if let Some(b64) = client_priv_b64 {
@@ -219,8 +218,7 @@ impl WarpController {
             }
         }
         let static_sk = StaticSecret::from(sk_bytes);
-        ck = Self::hmac_b2s(&ck, static_sk.diffie_hellman(&resp_eph).as_bytes());
-        ck = Self::hmac_b2s(&ck, &[0x01]);
+        ck = Self::kdf2(&ck, static_sk.diffie_hellman(&resp_eph).as_bytes()).0;
 
         let (ck_final, tau, k) = Self::kdf3(&ck, &[0u8; 32]);
         hash = Self::b2s(&[&hash, &tau]);
@@ -275,7 +273,7 @@ impl WarpController {
         let mut p = vec![0u8; tot as usize];
         p[0..2].copy_from_slice(&[0x45, 0]);
         p[2..4].copy_from_slice(&tot.to_be_bytes());
-        p[8..10].copy_from_slice(&[64, 6]);
+        p[8..10].copy_from_slice(&0x4006u16.to_be_bytes());
         p[12..16].copy_from_slice(&src);
         p[16..20].copy_from_slice(&dst);
         let mut s_ip: u32 = p[..20].chunks(2).map(|c| u16::from_be_bytes([*c.first().unwrap_or(&0), *c.get(1).unwrap_or(&0)]) as u32).sum();
@@ -319,7 +317,7 @@ impl WarpController {
         let (peer_idx, send_key, recv_key) = Self::derive_transport_keys(&rbuf[..n], &eph_sk, client_priv_b64, ck2, hash)?;
 
         let src = Ipv4Addr::new(172, 16, 0, 2).octets();
-        let dst = Ipv4Addr::new(104, 16, 132, 229).octets();
+        let dst = Ipv4Addr::new(1, 1, 1, 1).octets();
         let mut rp = [0u8; 2];
         read_urandom(&mut rp);
         let sport = 40000 + (u16::from_le_bytes(rp) % 20000);
