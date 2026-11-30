@@ -17,6 +17,6 @@ pkgbase = stibnitewarp
 	depends = libnotify
 	optdepends = zapret: DPI bypass before tunnel startup
 	source = stibnitewarp-0.7.6.tar.gz::https://github.com/Aethevasar/StibniteWarp/archive/refs/tags/v0.7.6.tar.gz
-	sha256sums = 6956a222deb749ff7fcde35baceadb5cf19441c4601066d464e41a776ee7477c
+	sha256sums = 1894f83ad66650cf0586274122469579f6a7ff29bb03fefdd0e86b64e53e8236
 
 pkgname = stibnitewarp
