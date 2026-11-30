@@ -1,6 +1,6 @@
 # Maintainer: Aethevasar <Aethevasar@://github.com>
 pkgname=stibnitewarp
-pkgver=0.7.2
+pkgver=0.7.3
 pkgrel=1
 pkgdesc="Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP with Zapret DPI bypass"
 arch=("x86_64")

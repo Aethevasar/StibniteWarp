@@ -11,8 +11,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build Ubuntu binary & AppImage
         run: |
+          set -ex
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libdbus-1-dev pkg-config wget desktop-file-utils libfuse2
+          sudo apt-get install -y libgtk-4-dev libdbus-1-dev pkg-config curl desktop-file-utils
           cargo build --release
           mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps AppDir/usr/share/applications
           install -Dm755 target/release/stibnitewarp AppDir/usr/bin/stibnitewarp
@@ -22,11 +23,13 @@ jobs:
           install -Dm644 stibnitewarp.desktop AppDir/usr/share/applications/stibnitewarp.desktop
           printf "#!/bin/sh\nHERE=\"\$(dirname \"\$(readlink -f \"\${0}\")\")\"\nexport PATH=\"\${HERE}/usr/bin:\${PATH}\"\nexec \"\${HERE}/usr/bin/stibnitewarp\" \"\$@\"\n" > AppDir/AppRun
           chmod +x AppDir/AppRun
-          wget -q https://github.com
-          chmod +x appimagetool-x86_64.AppImage
-          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir StibniteWarp-x86_64.AppImage
+          curl -fSL -o appimagetool.AppImage https://github.com
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir StibniteWarp-x86_64.AppImage
+          ls -lh StibniteWarp-x86_64.AppImage
       - name: Build Arch .pkg.tar.zst
         run: |
+          set -ex
           docker run --rm --privileged -v "$PWD:/work" -e VER="${GITHUB_REF_NAME#v}" archlinux:latest bash -c ' 
             set -ex
             pacman -Syu --noconfirm --needed base-devel zstd rust cargo gtk4 pango dbus curl libnotify pkgconf
@@ -36,7 +39,7 @@ jobs:
             printf "pkgname=stibnitewarp\npkgver=%s\npkgrel=1\npkgdesc=\"Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP\"\narch=(\"x86_64\")\nurl=\"https://github.com\"\nlicense=(\"MIT\")\ndepends=(\"gtk4\" \"pango\" \"dbus\" \"amneziawg-tools\" \"curl\" \"libnotify\")\noptions=(\x27!debug\x27)\ninstall=stibnitewarp.install\nbuild() { cd \"\$startdir\"; cargo build --release; }\npackage() { cd \"\$startdir\"; install -Dm755 target/release/stibnitewarp \"\$pkgdir/usr/bin/stibnitewarp\"; install -Dm644 assets/icon.png \"\$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png\"; install -Dm644 stibnitewarp.desktop \"\$pkgdir/usr/share/applications/stibnitewarp.desktop\"; install -Dm644 LICENSE \"\$pkgdir/usr/share/licenses/\$pkgname/LICENSE\"; }\n" "$VER" > /home/builder/build/PKGBUILD
             chown -R builder:builder /home/builder/build
             su - builder -c "cd /home/builder/build && PKGEXT=.pkg.tar.zst makepkg -fd --noconfirm"
-            cp /home/builder/build/*.pkg.tar.zst /work/
+            cp /home/builder/build/stibnitewarp-0.*-x86_64.pkg.tar.zst /work/
           '
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
