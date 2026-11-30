@@ -134,20 +134,6 @@ impl WarpController {
         (t1, t2)
     }
 
-    fn kdf3(key: &[u8], input: &[u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
-        let prk = Self::hmac_b2s(key, input);
-        let t1 = Self::hmac_b2s(&prk, &[0x01]);
-        let mut in2 = [0u8; 33];
-        in2[..32].copy_from_slice(&t1);
-        *in2.last_mut().unwrap() = 0x02;
-        let t2 = Self::hmac_b2s(&prk, &in2);
-        let mut in3 = [0u8; 33];
-        in3[..32].copy_from_slice(&t2);
-        *in3.last_mut().unwrap() = 0x03;
-        let t3 = Self::hmac_b2s(&prk, &in3);
-        (t1, t2, t3)
-    }
-
     fn build_wg_handshake_packet(client_priv_b64: Option<&str>) -> Option<[u8; 148]> {
         let peer_pub_bytes = B64.decode("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=").ok()?;
         let peer_pub_arr: [u8; 32] = peer_pub_bytes.try_into().ok()?;
@@ -178,31 +164,35 @@ impl WarpController {
         let eph_sk = StaticSecret::from(eph_bytes);
         let eph_pub = PublicKey::from(&eph_sk);
 
+        // WireGuard Whitepaper Section 5.4.2: Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s
         let construction = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
         let identifier = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
         let mut ck = Self::b2s(&[construction]);
         let mut hash = Self::b2s(&[&ck, identifier]);
         hash = Self::b2s(&[&hash, peer_pub.as_bytes()]);
 
+        // Mix ephemeral public key (e)
         ck = Self::hmac_b2s(&ck, eph_pub.as_bytes());
         ck = Self::hmac_b2s(&ck, &[0x01]);
         hash = Self::b2s(&[&hash, eph_pub.as_bytes()]);
 
+        // Mix DH(e, s_remote) -> (ck1, k1)
         let dh1 = eph_sk.diffie_hellman(&peer_pub);
         let (ck1, k1) = Self::kdf2(&ck, dh1.as_bytes());
         ck = ck1;
 
+        // Encrypt static public key with k1
         let nonce0 = Nonce::from([0u8; 12]);
         let enc_static = ChaCha20Poly1305::new((&k1).into())
             .encrypt(&nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
             .ok()?;
         hash = Self::b2s(&[&hash, &enc_static]);
 
+        // Mix DH(s_local, s_remote) -> (ck2, k2)
         let dh2 = static_sk.diffie_hellman(&peer_pub);
-        let (ck2, _k_ss) = Self::kdf2(&ck, dh2.as_bytes());
-        let (_ck3, tau, k2) = Self::kdf3(&ck2, &[0u8; 32]);
-        hash = Self::b2s(&[&hash, &tau]);
+        let (_ck2, k2) = Self::kdf2(&ck, dh2.as_bytes());
 
+        // Encrypt 12-byte TAI64N timestamp directly with k2
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -235,11 +225,9 @@ impl WarpController {
         let addr: SocketAddr = ep.parse().ok()?;
         let pkt = Self::build_wg_handshake_packet(client_priv_b64)?;
         let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-        sock.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
-        sock.set_write_timeout(Some(Duration::from_millis(800))).ok()?;
+        sock.set_read_timeout(Some(Duration::from_millis(850))).ok()?;
+        sock.set_write_timeout(Some(Duration::from_millis(850))).ok()?;
 
-        let _ = sock.send_to(&[0x55u8; 56], addr);
-        let _ = sock.send_to(&[0xaau8; 64], addr);
         let t0 = Instant::now();
         sock.send_to(&pkt, addr).ok()?;
 
@@ -252,13 +240,14 @@ impl WarpController {
         }
     }
 
+    // Этап 2: стресс-проверка 3 повторными рукопожатиями с 1280-байтными пакетами против ТСПУ-шейпинга
     fn verify_anti_throttling(ep: &str, client_priv_b64: Option<&str>) -> Option<u32> {
         let addr: SocketAddr = ep.parse().ok()?;
         let mut total_rtt = 0u32;
         let mut ok_count = 0u32;
         for _ in 0..3 {
             let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-            sock.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+            sock.set_read_timeout(Some(Duration::from_millis(850))).ok()?;
             let pkt = Self::build_wg_handshake_packet(client_priv_b64)?;
             let _ = sock.send_to(&[0x33u8; 1280], addr);
             let _ = sock.send_to(&[0x77u8; 1280], addr);
@@ -272,6 +261,7 @@ impl WarpController {
                     }
                 }
             }
+            thread::sleep(Duration::from_millis(35));
         }
         if ok_count == 3 {
             Some(total_rtt / 3)
@@ -284,11 +274,15 @@ impl WarpController {
         let high_ports = [8886u16, 8854, 8742, 8319, 7559, 7156, 4500, 1074, 894, 859];
         let mut rnd = [0u8; 256];
         read_urandom(&mut rnd);
-        let mut candidates = Vec::with_capacity(64);
-        for i in 0..64 {
+        let mut candidates = vec![
+            "188.114.96.2:8886".to_string(),
+            "188.114.96.3:8886".to_string(),
+            "188.114.97.2:8886".to_string(),
+        ];
+        for i in 0..45 {
             let &(a, b, c) = WARP_PREFIXES.get((rnd[i * 3] as usize) % WARP_PREFIXES.len()).unwrap_or(&(188, 114, 96));
             let host = (rnd[i * 3 + 1] % 253) + 1;
-            let port = if i < 44 {
+            let port = if i < 32 {
                 high_ports[(rnd[i * 3 + 2] as usize) % high_ports.len()]
             } else {
                 *WARP_PORTS.get((rnd[i * 3 + 2] as usize) % WARP_PORTS.len()).unwrap_or(&8886)
@@ -299,20 +293,26 @@ impl WarpController {
             }
         }
 
+        // Этап 1: сканируем батчами по 8 потоков с паузой 40 мс, чтобы не триггерить анти-флуд ТСПУ/Cloudflare
         let key_owned = client_priv_b64.map(|s| s.to_string());
-        let (tx, rx) = mpsc::channel();
-        for ep in candidates {
-            let tx_c = tx.clone();
-            let k_c = key_owned.clone();
-            thread::spawn(move || {
-                if let Some(rtt) = Self::probe_endpoint_with_key(&ep, k_c.as_deref()) {
-                    let _ = tx_c.send((rtt, ep));
-                }
-            });
+        let mut passed: Vec<(u32, String)> = Vec::new();
+        for chunk in candidates.chunks(8) {
+            let (tx, rx) = mpsc::channel();
+            for ep in chunk {
+                let tx_c = tx.clone();
+                let k_c = key_owned.clone();
+                let ep_c = ep.clone();
+                thread::spawn(move || {
+                    if let Some(rtt) = Self::probe_endpoint_with_key(&ep_c, k_c.as_deref()) {
+                        let _ = tx_c.send((rtt, ep_c));
+                    }
+                });
+            }
+            drop(tx);
+            passed.extend(rx.into_iter());
+            thread::sleep(Duration::from_millis(40));
         }
-        drop(tx);
 
-        let mut passed: Vec<(u32, String)> = rx.into_iter().collect();
         if passed.is_empty() {
             return None;
         }
@@ -325,8 +325,9 @@ impl WarpController {
             }
         }
 
+        // Этап 2: анти-шейпинг тест для топ-5 кандидатов
         let mut best: Option<(u32, String)> = None;
-        for (_, ep) in passed.into_iter().take(6) {
+        for (_, ep) in passed.into_iter().take(5) {
             if let Some(avg_rtt) = Self::verify_anti_throttling(&ep, client_priv_b64) {
                 if best.as_ref().map_or(true, |(b, _)| avg_rtt < *b) {
                     best = Some((avg_rtt, ep));
