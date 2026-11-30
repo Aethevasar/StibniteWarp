@@ -169,7 +169,7 @@ impl WarpController {
 
         let nonce0 = Nonce::from([0u8; 12]);
         let enc_static = ChaCha20Poly1305::new((&k1).into())
-            .encrypt(nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
+            .encrypt(&nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
             .ok()?;
         hash = Self::b2s(&[&hash, &enc_static]);
 
@@ -187,7 +187,7 @@ impl WarpController {
         let mut tai = [0u8; 12];
         tai[..8].copy_from_slice(&secs.to_be_bytes());
         let enc_ts = ChaCha20Poly1305::new((&k2).into())
-            .encrypt(nonce0, Payload { msg: &tai, aad: &hash })
+            .encrypt(&nonce0, Payload { msg: &tai, aad: &hash })
             .ok()?;
 
         let mut pkt = [0u8; 148];
