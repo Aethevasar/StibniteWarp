@@ -10,8 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const WARP_PREFIXES: &[(u8, u8, u8)] = &[(162, 159, 192), (162, 159, 193), (162, 159, 195), (188, 114, 96), (188, 114, 97), (188, 114, 98), (188, 114, 99)];
-pub const WARP_PORTS: &[u16] = &[854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1843, 2371, 2408, 2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886];
+pub const WARP_PREFIXES: &[(u8, u8, u8)] = &[(188, 114, 96), (188, 114, 97), (188, 114, 98), (188, 114, 99)];
+pub const WARP_PORTS: &[u16] = &[8886, 8854, 8742, 8319, 7559, 7281, 7156, 7152, 7103, 5956, 5279, 4500, 4233, 4198, 4177, 3854, 3581, 3476, 3138];
 fn read_urandom(buf: &mut [u8]) { if let Ok(mut f) = fs::File::open("/dev/urandom") { use std::io::Read; let _ = f.read_exact(buf); } }
 
 fn resolve_cf_api_ip() -> String {
@@ -104,7 +104,7 @@ impl WarpController {
     }
     pub fn find_best_endpoint() -> Option<(u32, String)> {
         let mut rnd = [0u8; 128]; read_urandom(&mut rnd);
-        let mut candidates = vec!["162.159.195.22:864".to_string(), "162.159.192.1:2408".to_string()];
+        let mut candidates = vec!["188.114.96.2:8886".to_string(), "188.114.97.2:7559".to_string(), "188.114.98.2:7156".to_string(), "188.114.99.2:8854".to_string()];
         for i in 0..34 {
             let &(a, b, c) = WARP_PREFIXES.get((rnd.get(i * 3).copied().unwrap_or(1) as usize) % WARP_PREFIXES.len()).unwrap_or(&(162, 159, 195));
             let host = (rnd.get(i * 3 + 1).copied().unwrap_or(1) % 253) + 1;
@@ -136,7 +136,7 @@ impl WarpController {
         let json: serde_json::Value = serde_json::from_slice(&curl.stdout).map_err(|e| e.to_string())?;
         let cfg = &json["config"]; let v4 = cfg["interface"]["addresses"]["v4"].as_str().unwrap_or("172.16.0.2"); let v6 = cfg["interface"]["addresses"]["v6"].as_str().unwrap_or("2606:4700:110::2");
         let peer_pub = cfg["peers"].get(0).and_then(|x| x["public_key"].as_str()).unwrap_or("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=");
-        let ep = Self::find_best_endpoint().map(|(_, e)| e).unwrap_or_else(|| "162.159.195.22:864".into());
+        let ep = Self::find_best_endpoint().map(|(_, e)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
         Ok(format!("[Interface]\nPrivateKey = {}\nAddress = {}/32, {}/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 0\nS2 = 0\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n", priv_key, v4, v6, peer_pub, ep))
     }
 }
