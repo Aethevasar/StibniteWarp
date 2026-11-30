@@ -134,75 +134,57 @@ impl WarpController {
         (t1, t2)
     }
 
-    fn build_wg_handshake_packet(client_priv_b64: Option<&str>) -> Option<[u8; 148]> {
-        let peer_pub_bytes = B64.decode("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=").ok()?;
-        let peer_pub_arr: [u8; 32] = peer_pub_bytes.try_into().ok()?;
-        let peer_pub = PublicKey::from(peer_pub_arr);
+    fn kdf3(key: &[u8], input: &[u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
+        let prk = Self::hmac_b2s(key, input);
+        let t1 = Self::hmac_b2s(&prk, &[0x01]);
+        let mut in2 = [0u8; 33];
+        in2[..32].copy_from_slice(&t1);
+        *in2.last_mut().unwrap() = 0x02;
+        let t2 = Self::hmac_b2s(&prk, &in2);
+        let mut in3 = [0u8; 33];
+        in3[..32].copy_from_slice(&t2);
+        *in3.last_mut().unwrap() = 0x03;
+        let t3 = Self::hmac_b2s(&prk, &in3);
+        (t1, t2, t3)
+    }
 
+    fn build_wg_handshake_full(client_priv_b64: Option<&str>) -> Option<([u8; 148], StaticSecret, [u8; 32], [u8; 32])> {
+        let peer_pub_bytes = B64.decode("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=").ok()?;
+        let peer_pub = PublicKey::from(<[u8; 32]>::try_from(peer_pub_bytes).ok()?);
         let mut rnd = [0u8; 68];
         read_urandom(&mut rnd);
-
         let mut sk_bytes = [0u8; 32];
+        sk_bytes.copy_from_slice(&rnd[..32]);
         if let Some(b64) = client_priv_b64 {
             if let Ok(dec) = B64.decode(b64.trim()) {
-                if dec.len() == 32 {
-                    sk_bytes.copy_from_slice(&dec);
-                } else {
-                    sk_bytes.copy_from_slice(&rnd[..32]);
-                }
-            } else {
-                sk_bytes.copy_from_slice(&rnd[..32]);
+                if dec.len() == 32 { sk_bytes.copy_from_slice(&dec); }
             }
-        } else {
-            sk_bytes.copy_from_slice(&rnd[..32]);
         }
         let static_sk = StaticSecret::from(sk_bytes);
         let static_pub = PublicKey::from(&static_sk);
-
         let mut eph_bytes = [0u8; 32];
         eph_bytes.copy_from_slice(&rnd[32..64]);
         let eph_sk = StaticSecret::from(eph_bytes);
         let eph_pub = PublicKey::from(&eph_sk);
 
-        // WireGuard Whitepaper Section 5.4.2: Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s
-        let construction = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
-        let identifier = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
-        let mut ck = Self::b2s(&[construction]);
-        let mut hash = Self::b2s(&[&ck, identifier]);
+        let mut ck = Self::b2s(&[b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"]);
+        let mut hash = Self::b2s(&[&ck, b"WireGuard v1 zx2c4 Jason@zx2c4.com"]);
         hash = Self::b2s(&[&hash, peer_pub.as_bytes()]);
-
-        // Mix ephemeral public key (e)
         ck = Self::hmac_b2s(&ck, eph_pub.as_bytes());
         ck = Self::hmac_b2s(&ck, &[0x01]);
         hash = Self::b2s(&[&hash, eph_pub.as_bytes()]);
 
-        // Mix DH(e, s_remote) -> (ck1, k1)
-        let dh1 = eph_sk.diffie_hellman(&peer_pub);
-        let (ck1, k1) = Self::kdf2(&ck, dh1.as_bytes());
-        ck = ck1;
-
-        // Encrypt static public key with k1
+        let (ck1, k1) = Self::kdf2(&ck, eph_sk.diffie_hellman(&peer_pub).as_bytes());
         let nonce0 = Nonce::from([0u8; 12]);
-        let enc_static = ChaCha20Poly1305::new((&k1).into())
-            .encrypt(&nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
-            .ok()?;
+        let enc_static = ChaCha20Poly1305::new((&k1).into()).encrypt(&nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash }).ok()?;
         hash = Self::b2s(&[&hash, &enc_static]);
 
-        // Mix DH(s_local, s_remote) -> (ck2, k2)
-        let dh2 = static_sk.diffie_hellman(&peer_pub);
-        let (_ck2, k2) = Self::kdf2(&ck, dh2.as_bytes());
-
-        // Encrypt 12-byte TAI64N timestamp directly with k2
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .wrapping_add(0x400000000000000a);
+        let (ck2, k2) = Self::kdf2(&ck1, static_sk.diffie_hellman(&peer_pub).as_bytes());
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().wrapping_add(0x400000000000000a);
         let mut tai = [0u8; 12];
         tai[..8].copy_from_slice(&secs.to_be_bytes());
-        let enc_ts = ChaCha20Poly1305::new((&k2).into())
-            .encrypt(&nonce0, Payload { msg: &tai, aad: &hash })
-            .ok()?;
+        let enc_ts = ChaCha20Poly1305::new((&k2).into()).encrypt(&nonce0, Payload { msg: &tai, aad: &hash }).ok()?;
+        hash = Self::b2s(&[&hash, &enc_ts]);
 
         let mut pkt = [0u8; 148];
         *pkt.first_mut().unwrap() = 1;
@@ -216,14 +198,61 @@ impl WarpController {
         type Blake2sMac128 = blake2::Blake2sMac<blake2::digest::consts::U16>;
         let mut mac = <Blake2sMac128 as MacKeyInit>::new_from_slice(&mac1_key).ok()?;
         mac.update(&pkt[..116]);
-        let mac1 = mac.finalize().into_bytes();
-        pkt[116..132].copy_from_slice(&mac1);
+        pkt[116..132].copy_from_slice(&mac.finalize().into_bytes());
+        Some((pkt, eph_sk, ck2, hash))
+    }
+
+    fn derive_transport_keys(resp: &[u8], eph_sk: &StaticSecret, client_priv_b64: Option<&str>, mut ck: [u8; 32], mut hash: [u8; 32]) -> Option<(u32, [u8; 32], [u8; 32])> {
+        if resp.len() != 92 || resp.first() != Some(&2) { return None; }
+        let peer_idx = u32::from_le_bytes(resp[4..8].try_into().ok()?);
+        let resp_eph = PublicKey::from(<[u8; 32]>::try_from(&resp[12..44]).ok()?);
+        ck = Self::hmac_b2s(&ck, resp_eph.as_bytes());
+        ck = Self::hmac_b2s(&ck, &[0x01]);
+        hash = Self::b2s(&[&hash, resp_eph.as_bytes()]);
+        ck = Self::hmac_b2s(&ck, eph_sk.diffie_hellman(&resp_eph).as_bytes());
+        ck = Self::hmac_b2s(&ck, &[0x01]);
+
+        let mut sk_bytes = [0u8; 32];
+        if let Some(b64) = client_priv_b64 {
+            if let Ok(dec) = B64.decode(b64.trim()) {
+                if dec.len() == 32 { sk_bytes.copy_from_slice(&dec); }
+            }
+        }
+        let static_sk = StaticSecret::from(sk_bytes);
+        ck = Self::hmac_b2s(&ck, static_sk.diffie_hellman(&resp_eph).as_bytes());
+        ck = Self::hmac_b2s(&ck, &[0x01]);
+
+        let (ck_final, tau, k) = Self::kdf3(&ck, &[0u8; 32]);
+        hash = Self::b2s(&[&hash, &tau]);
+        ChaCha20Poly1305::new((&k).into()).decrypt(&Nonce::from([0u8; 12]), Payload { msg: &resp[44..60], aad: &hash }).ok()?;
+        let (send_key, recv_key) = Self::kdf2(&ck_final, &[]);
+        Some((peer_idx, send_key, recv_key))
+    }
+
+    fn wg_encrypt_transport(peer_idx: u32, counter: u64, send_key: &[u8; 32], inner_ip: &[u8]) -> Option<Vec<u8>> {
+        let mut nb = [0u8; 12];
+        nb[4..12].copy_from_slice(&counter.to_le_bytes());
+        let mut padded = inner_ip.to_vec();
+        while padded.len() % 16 != 0 { padded.push(0); }
+        let ct = ChaCha20Poly1305::new(send_key.into()).encrypt(&Nonce::from(nb), Payload { msg: &padded, aad: &[] }).ok()?;
+        let mut pkt = Vec::with_capacity(16 + ct.len());
+        pkt.extend_from_slice(&[4u8, 0, 0, 0]);
+        pkt.extend_from_slice(&peer_idx.to_le_bytes());
+        pkt.extend_from_slice(&counter.to_le_bytes());
+        pkt.extend_from_slice(&ct);
         Some(pkt)
+    }
+
+    fn wg_decrypt_transport(pkt: &[u8], recv_key: &[u8; 32]) -> Option<Vec<u8>> {
+        if pkt.len() < 32 || pkt.first() != Some(&4) { return None; }
+        let mut nb = [0u8; 12];
+        nb[4..12].copy_from_slice(&pkt[8..16]);
+        ChaCha20Poly1305::new(recv_key.into()).decrypt(&Nonce::from(nb), Payload { msg: &pkt[16..], aad: &[] }).ok()
     }
 
     pub fn probe_endpoint_with_key(ep: &str, client_priv_b64: Option<&str>) -> Option<u32> {
         let addr: SocketAddr = ep.parse().ok()?;
-        let pkt = Self::build_wg_handshake_packet(client_priv_b64)?;
+        let pkt = Self::build_wg_handshake_full(client_priv_b64)?.0;
         let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
         sock.set_read_timeout(Some(Duration::from_millis(850))).ok()?;
         sock.set_write_timeout(Some(Duration::from_millis(850))).ok()?;
@@ -241,36 +270,160 @@ impl WarpController {
     }
 
     // Этап 2: стресс-проверка 3 повторными рукопожатиями с 1280-байтными пакетами против ТСПУ-шейпинга
-    fn verify_anti_throttling(ep: &str, client_priv_b64: Option<&str>) -> Option<u32> {
+    fn build_ipv4_tcp(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, data: &[u8]) -> Vec<u8> {
+        let tot = (40 + data.len()) as u16;
+        let mut p = vec![0u8; tot as usize];
+        p[0..2].copy_from_slice(&[0x45, 0]);
+        p[2..4].copy_from_slice(&tot.to_be_bytes());
+        p[8..10].copy_from_slice(&[64, 6]);
+        p[12..16].copy_from_slice(&src);
+        p[16..20].copy_from_slice(&dst);
+        let mut s_ip: u32 = p[..20].chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as u32).sum();
+        while (s_ip >> 16) != 0 { s_ip = (s_ip & 0xffff) + (s_ip >> 16); }
+        p[10..12].copy_from_slice(&(!(s_ip as u16)).to_be_bytes());
+
+        p[20..22].copy_from_slice(&sport.to_be_bytes());
+        p[22..24].copy_from_slice(&dport.to_be_bytes());
+        p[24..28].copy_from_slice(&seq.to_be_bytes());
+        p[28..32].copy_from_slice(&ack.to_be_bytes());
+        p[32..34].copy_from_slice(&[0x50, flags]);
+        p[34..36].copy_from_slice(&65535u16.to_be_bytes());
+        p[40..].copy_from_slice(data);
+
+        let tlen = (20 + data.len()) as u16;
+        let mut s_tcp: u32 = u16::from_be_bytes([src[0], src[1]]) as u32
+            + u16::from_be_bytes([src[2], src[3]]) as u32
+            + u16::from_be_bytes([dst[0], dst[1]]) as u32
+            + u16::from_be_bytes([dst[2], dst[3]]) as u32
+            + 6 + tlen as u32;
+        for c in p[20..].chunks(2) {
+            let lo = if c.len() == 2 { c[1] } else { 0 };
+            s_tcp += u16::from_be_bytes([c[0], lo]) as u32;
+        }
+        while (s_tcp >> 16) != 0 { s_tcp = (s_tcp & 0xffff) + (s_tcp >> 16); }
+        p[36..38].copy_from_slice(&(!(s_tcp as u16)).to_be_bytes());
+        p
+    }
+
+    fn verify_tunnel_e2e(ep: &str, client_priv_b64: Option<&str>) -> Option<(u32, String)> {
         let addr: SocketAddr = ep.parse().ok()?;
-        let mut total_rtt = 0u32;
-        let mut ok_count = 0u32;
-        for _ in 0..3 {
-            let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-            sock.set_read_timeout(Some(Duration::from_millis(850))).ok()?;
-            let pkt = Self::build_wg_handshake_packet(client_priv_b64)?;
-            let _ = sock.send_to(&[0x33u8; 1280], addr);
-            let _ = sock.send_to(&[0x77u8; 1280], addr);
-            let t0 = Instant::now();
-            if sock.send_to(&pkt, addr).is_ok() {
-                let mut buf = [0u8; 256];
-                if let Ok(n) = sock.recv(&mut buf) {
-                    if n == 92 && buf.first() == Some(&2) {
-                        total_rtt += t0.elapsed().as_millis().max(1) as u32;
-                        ok_count += 1;
+        let (pkt, eph_sk, ck2, hash) = Self::build_wg_handshake_full(client_priv_b64)?;
+        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.set_read_timeout(Some(Duration::from_millis(1200))).ok()?;
+        sock.set_write_timeout(Some(Duration::from_millis(1200))).ok()?;
+
+        let t0 = Instant::now();
+        sock.send_to(&pkt, addr).ok()?;
+        let mut rbuf = [0u8; 256];
+        let n = sock.recv(&mut rbuf).ok()?;
+        let rtt = t0.elapsed().as_millis().max(1) as u32;
+        let (peer_idx, send_key, recv_key) = Self::derive_transport_keys(&rbuf[..n], &eph_sk, client_priv_b64, ck2, hash)?;
+
+        let src =;
+        let dst =;
+        let mut rp = [0u8; 2];
+        read_urandom(&mut rp);
+        let sport = 40000 + (u16::from_le_bytes(rp) % 20000);
+        let mut seq = 1000u32;
+        let mut tx = 0u64;
+
+        let syn = Self::build_ipv4_tcp(src, dst, sport, 80, seq, 0, 0x02, &[]);
+        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &syn)?, addr).ok()?;
+        tx += 1;
+
+        let mut s_seq = 0u32;
+        let mut buf = [0u8; 2048];
+        let dl1 = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < dl1 {
+            let Ok(rn) = sock.recv(&mut buf) else { break };
+            let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
+            if ip.len() >= 40 && ip.get(9) == Some(&6) {
+                let dp = u16::from_be_bytes([*ip.get(22)?, *ip.get(23)?]);
+                let fl = *ip.get(33)?;
+                if dp == sport && (fl & 0x12) == 0x12 {
+                    s_seq = u32::from_be_bytes(ip[24..28].try_into().ok()?).wrapping_add(1);
+                    break;
+                }
+            }
+        }
+        if s_seq == 0 { return None; }
+        seq = seq.wrapping_add(1);
+
+        let req1 = b"GET /cdn-cgi/trace HTTP/1.1
+Host: ://cloudflare.com
+Connection: keep-alive
+
+";
+        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x18, req1))?, addr).ok()?;
+        tx += 1;
+        seq = seq.wrapping_add(req1.len() as u32);
+
+        let mut trace = Vec::new();
+        let dl2 = Instant::now() + Duration::from_millis(2200);
+        while Instant::now() < dl2 {
+            let Ok(rn) = sock.recv(&mut buf) else { break };
+            let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
+            if ip.len() >= 40 && ip.get(9) == Some(&6) {
+                let iplen = u16::from_be_bytes([*ip.get(2)?, *ip.get(3)?]) as usize;
+                let hlen = ((*ip.get(32)? >> 4) as usize) * 4;
+                if iplen >= 20 + hlen && ip.len() >= iplen {
+                    let seg = u32::from_be_bytes(ip[24..28].try_into().ok()?);
+                    let d = &ip[20 + hlen..iplen];
+                    if !d.is_empty() {
+                        s_seq = seg.wrapping_add(d.len() as u32);
+                        trace.extend_from_slice(d);
+                        let _ = sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x10, &[]))?, addr);
+                        tx += 1;
+                        if trace.windows(4).any(|w| w == b"loc=") && trace.windows(5).any(|w| w == b"colo=") { break; }
                     }
                 }
             }
-            thread::sleep(Duration::from_millis(35));
         }
-        if ok_count == 3 {
-            Some(total_rtt / 3)
+
+        let txt = String::from_utf8_lossy(&trace);
+        let loc = txt.lines().find_map(|l| l.strip_prefix("loc=")).unwrap_or("").trim().to_string();
+        let colo = txt.lines().find_map(|l| l.strip_prefix("colo=")).unwrap_or("").trim().to_string();
+        if loc.is_empty() || loc == "RU" { return None; }
+
+        let req2 = b"GET /__down?bytes=65536 HTTP/1.1
+Host: ://cloudflare.com
+Connection: close
+
+";
+        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x18, req2))?, addr).ok()?;
+        tx += 1;
+
+        let mut got = 0usize;
+        let dl3 = Instant::now() + Duration::from_millis(3200);
+        while Instant::now() < dl3 && got < 60000 {
+            let Ok(rn) = sock.recv(&mut buf) else { break };
+            let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
+            if ip.len() >= 40 && ip.get(9) == Some(&6) {
+                let iplen = u16::from_be_bytes([*ip.get(2)?, *ip.get(3)?]) as usize;
+                let hlen = ((*ip.get(32)? >> 4) as usize) * 4;
+                if iplen >= 20 + hlen && ip.len() >= iplen {
+                    let seg = u32::from_be_bytes(ip[24..28].try_into().ok()?);
+                    let d = &ip[20 + hlen..iplen];
+                    if !d.is_empty() {
+                        s_seq = seg.wrapping_add(d.len() as u32);
+                        got += d.len();
+                        if got % 4096 < 1500 {
+                            let _ = sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq.wrapping_add(req2.len() as u32), s_seq, 0x10, &[]))?, addr);
+                            tx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if got >= 60000 {
+            let tag = if colo.is_empty() { loc } else { format!("{}/{}", loc, colo) };
+            Some((rtt, tag))
         } else {
             None
         }
     }
 
-    pub fn find_best_endpoint(client_priv_b64: Option<&str>, exclude_ep: Option<&str>) -> Option<(u32, String)> {
+    pub fn find_best_endpoint(client_priv_b64: Option<&str>, exclude_ep: Option<&str>) -> Option<(u32, String, String)> {
         let high_ports = [8886u16, 8854, 8742, 8319, 7559, 7156, 4500, 1074, 894, 859];
         let mut rnd = [0u8; 256];
         read_urandom(&mut rnd);
@@ -293,7 +446,6 @@ impl WarpController {
             }
         }
 
-        // Этап 1: сканируем батчами по 8 потоков с паузой 40 мс, чтобы не триггерить анти-флуд ТСПУ/Cloudflare
         let key_owned = client_priv_b64.map(|s| s.to_string());
         let mut passed: Vec<(u32, String)> = Vec::new();
         for chunk in candidates.chunks(8) {
@@ -325,16 +477,12 @@ impl WarpController {
             }
         }
 
-        // Этап 2: анти-шейпинг тест для топ-5 кандидатов
-        let mut best: Option<(u32, String)> = None;
-        for (_, ep) in passed.into_iter().take(5) {
-            if let Some(avg_rtt) = Self::verify_anti_throttling(&ep, client_priv_b64) {
-                if best.as_ref().map_or(true, |(b, _)| avg_rtt < *b) {
-                    best = Some((avg_rtt, ep));
-                }
+        for (_, ep) in passed.into_iter().take(6) {
+            if let Some((rtt, tag)) = Self::verify_tunnel_e2e(&ep, client_priv_b64) {
+                return Some((rtt, ep, tag));
             }
         }
-        best
+        None
     }
 
     pub fn validate_config(text: &str) -> Result<(), String> {
@@ -358,7 +506,7 @@ impl WarpController {
         let json: serde_json::Value = serde_json::from_slice(&curl.stdout).map_err(|e| e.to_string())?;
         let cfg = &json["config"]; let v4 = cfg["interface"]["addresses"]["v4"].as_str().unwrap_or("172.16.0.2"); let v6 = cfg["interface"]["addresses"]["v6"].as_str().unwrap_or("2606:4700:110::2");
         let peer_pub = cfg["peers"].get(0).and_then(|x| x["public_key"].as_str()).unwrap_or("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=");
-        let ep = Self::find_best_endpoint(Some(&priv_key), None).map(|(_, e)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
+        let ep = Self::find_best_endpoint(Some(&priv_key), None).map(|(_, e, _)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
         Ok(format!("[Interface]\nPrivateKey = {}\nAddress = {}/32, {}/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 0\nS2 = 0\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n", priv_key, v4, v6, peer_pub, ep))
     }
 }
