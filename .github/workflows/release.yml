@@ -10,6 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Ubuntu binary & AppImage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -ex
           sudo apt-get update
@@ -21,14 +23,14 @@ jobs:
           install -Dm644 assets/icon.png AppDir/stibnitewarp.png
           install -Dm644 stibnitewarp.desktop AppDir/stibnitewarp.desktop
           install -Dm644 stibnitewarp.desktop AppDir/usr/share/applications/stibnitewarp.desktop
-          printf "#!/bin/sh
-HERE="\$(dirname "\$(readlink -f "\${0}")")"
-export PATH="\${HERE}/usr/bin:\${PATH}"
-exec "\${HERE}/usr/bin/stibnitewarp" "\$@"
-" > AppDir/AppRun
+          cat << 'APPRUN' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          export PATH="${HERE}/usr/bin:${PATH}"
+          exec "${HERE}/usr/bin/stibnitewarp" "$@"
+          APPRUN
+          sed -i 's/^          //' AppDir/AppRun
           chmod +x AppDir/AppRun
-          HOST="github.com"
-          PATH_TOOL="AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           gh release download continuous -R AppImage/appimagetool -p "appimagetool-x86_64.AppImage" -O appimagetool.AppImage
           chmod +x appimagetool.AppImage
           ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir StibniteWarp-x86_64.AppImage
@@ -42,26 +44,27 @@ exec "\${HERE}/usr/bin/stibnitewarp" "\$@"
             useradd -m builder
             mkdir -p /home/builder/build
             cp -r /work/src /work/assets /work/Cargo.toml /work/Cargo.lock /work/stibnitewarp.desktop /work/stibnitewarp.install /work/LICENSE /home/builder/build/
-            cat <<EOF > /home/builder/build/PKGBUILD
-pkgname=stibnitewarp
-pkgver=$VER
-pkgrel=1
-pkgdesc="Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP"
-arch=("x86_64")
-url="https://${HOST}/Aethevasar/StibniteWarp"
-license=("MIT")
-depends=("gtk4" "pango" "dbus" "amneziawg-tools" "curl" "libnotify")
-options=(!debug)
-install=stibnitewarp.install
-build() { cd "\$startdir"; cargo build --release; }
-package() {
-  cd "\$startdir"
-  install -Dm755 target/release/stibnitewarp "\$pkgdir/usr/bin/stibnitewarp"
-  install -Dm644 assets/icon.png "\$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png"
-  install -Dm644 stibnitewarp.desktop "\$pkgdir/usr/share/applications/stibnitewarp.desktop"
-  install -Dm644 LICENSE "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE"
-}
-EOF
+            cat << 'PKGBUILD_EOF' > /home/builder/build/PKGBUILD
+          pkgname=stibnitewarp
+          pkgver=VER_PLACEHOLDER
+          pkgrel=1
+          pkgdesc="Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP"
+          arch=("x86_64")
+          url="https://github.com"
+          license=("MIT")
+          depends=("gtk4" "pango" "dbus" "amneziawg-tools" "curl" "libnotify")
+          options=(!debug)
+          install=stibnitewarp.install
+          build() { cd "$startdir"; cargo build --release; }
+          package() {
+            cd "$startdir"
+            install -Dm755 target/release/stibnitewarp "$pkgdir/usr/bin/stibnitewarp"
+            install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png"
+            install -Dm644 stibnitewarp.desktop "$pkgdir/usr/share/applications/stibnitewarp.desktop"
+            install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+          }
+          PKGBUILD_EOF
+            sed -i "s/^          //; s/VER_PLACEHOLDER/$VER/" /home/builder/build/PKGBUILD
             chown -R builder:builder /home/builder/build
             su - builder -c "cd /home/builder/build && PKGEXT=.pkg.tar.zst makepkg -fd --noconfirm"
             cp /home/builder/build/stibnitewarp-0.*-x86_64.pkg.tar.zst /work/
