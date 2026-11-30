@@ -101,20 +101,14 @@ impl WarpController {
         let stream = TcpStream::connect_timeout(&tcp_addr, Duration::from_millis(1000)).ok()?;
         drop(stream);
         let rtt = t0.elapsed().as_millis().max(1) as u32;
-        let bonus = if ep == "188.114.96.2:8886" { 0 } else if addr.port() == 8886 { 4 } else { 12 };
+        let bonus = if addr.port() == 8886 { 0 } else { 2 };
         Some(rtt.saturating_add(bonus))
     }
 
     pub fn find_best_endpoint() -> Option<(u32, String)> {
         let mut rnd = [0u8; 128];
         read_urandom(&mut rnd);
-        let mut candidates = vec![
-            "188.114.96.2:8886".to_string(),
-            "188.114.96.3:8886".to_string(),
-            "188.114.96.1:8886".to_string(),
-            "188.114.97.2:8886".to_string(),
-            "188.114.99.2:8886".to_string(),
-        ];
+        let mut candidates = vec!["188.114.96.2:8886".to_string()];
         for i in 0..30 {
             let &(a, b, c) = WARP_PREFIXES.get((rnd.get(i * 3).copied().unwrap_or(1) as usize) % WARP_PREFIXES.len()).unwrap_or(&(188, 114, 96));
             let host = (rnd.get(i * 3 + 1).copied().unwrap_or(1) % 253) + 1;
