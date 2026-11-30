@@ -15,10 +15,12 @@
 
 ## Установка
 
+Скачать StibniteWarp-x86_64.AppImage со страницы Releases, выдать права chmod +x StibniteWarp-x86_64.AppImage и запустить ./StibniteWarp-x86_64.AppImage (для поднятия туннеля в системе должен быть установлен пакет amneziawg-tools).
+
 ### Arch Linux / EndeavourOS / CachyOS / Manjaro
 
 **Способ 1 — Готовый пакет без компиляции (рекомендуется):**
-Скачайте файл `stibnitewarp-*-x86_64.pkg.tar.zst` со страницы [Releases](https://github.com) и установите его одной командой (зависимости подтянутся автоматически):
+Скачайте файл `stibnitewarp-*-x86_64.pkg.tar.zst` со страницы [Releases](https://github.com/Aethevasar/StibniteWarp) и установите его одной командой (зависимости подтянутся автоматически):
 
 ~~~bash
 sudo pacman -U stibnitewarp-*-x86_64.pkg.tar.zst
@@ -27,16 +29,16 @@ sudo pacman -U stibnitewarp-*-x86_64.pkg.tar.zst
 **Способ 2 — Сборка из исходников:**
 
 ~~~bash
-sudo pacman -S --needed git base-devel rust gtk4 pango dbus amneziawg-tools curl libnotify && git clone https://github.com /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
+sudo pacman -S --needed git base-devel rust gtk4 pango dbus amneziawg-tools curl libnotify && git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
 ~~~
 
 ### Debian / Ubuntu / Linux Mint
 
-Можно скачать готовый бинарник `stibnitewarp` со страницы [Releases](https://github.com) (`chmod +x stibnitewarp && sudo mv stibnitewarp /usr/bin/`) или собрать из исходников:
+Можно скачать готовый бинарник `stibnitewarp` со страницы [Releases](https://github.com/Aethevasar/StibniteWarp) (`chmod +x stibnitewarp && sudo mv stibnitewarp /usr/bin/`) или собрать из исходников:
 
 ~~~bash
 sudo apt update && sudo apt install -y git curl build-essential pkg-config libgtk-4-dev libpango1.0-dev libdbus-1-dev libnotify-bin amneziawg-tools cargo
-git clone https://github.com /tmp/stibnitewarp && cd /tmp/stibnitewarp
+git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/stibnitewarp
 cargo build --release
 sudo install -Dm755 target/release/stibnitewarp /usr/bin/stibnitewarp
 sudo install -Dm644 assets/icon.png /usr/share/icons/hicolor/512x512/apps/stibnitewarp.png
@@ -48,7 +50,7 @@ rm -rf /tmp/stibnitewarp
 
 ~~~bash
 sudo dnf install -y git gcc pkgconf-pkg-config gtk4-devel pango-devel dbus-devel libnotify amneziawg-tools rust cargo
-git clone https://github.com /tmp/stibnitewarp && cd /tmp/makepkg
+git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/makepkg
 cargo build --release
 sudo install -Dm755 target/release/stibnitewarp /usr/bin/stibnitewarp
 sudo install -Dm644 assets/icon.png /usr/share/icons/hicolor/512x512/apps/stibnitewarp.png
