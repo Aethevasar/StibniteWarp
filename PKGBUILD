@@ -11,7 +11,7 @@ makedepends=("rust" "cargo" "pkgconf")
 optdepends=("zapret: DPI bypass before tunnel startup")
 install=stibnitewarp.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Aethevasar/StibniteWarp/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('5413c3265c82d16d3bf7de9207855a24dd3cd4734e8f5c0f8b083c994fa9f42d')
+sha256sums=('494484ec69c273596bf8c15c2842b0377252661ebfb395505d403c824ec5a603')
 
 build() {
     cd "$srcdir/StibniteWarp-$pkgver"
