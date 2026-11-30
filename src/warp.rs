@@ -148,15 +148,28 @@ impl WarpController {
         (t1, t2, t3)
     }
 
-    fn build_wg_handshake_packet() -> Option<[u8; 148]> {
+    fn build_wg_handshake_packet(client_priv_b64: Option<&str>) -> Option<[u8; 148]> {
         let peer_pub_bytes = B64.decode("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=").ok()?;
         let peer_pub_arr: [u8; 32] = peer_pub_bytes.try_into().ok()?;
         let peer_pub = PublicKey::from(peer_pub_arr);
 
         let mut rnd = [0u8; 68];
         read_urandom(&mut rnd);
+
         let mut sk_bytes = [0u8; 32];
-        sk_bytes.copy_from_slice(&rnd[..32]);
+        if let Some(b64) = client_priv_b64 {
+            if let Ok(dec) = B64.decode(b64.trim()) {
+                if dec.len() == 32 {
+                    sk_bytes.copy_from_slice(&dec);
+                } else {
+                    sk_bytes.copy_from_slice(&rnd[..32]);
+                }
+            } else {
+                sk_bytes.copy_from_slice(&rnd[..32]);
+            }
+        } else {
+            sk_bytes.copy_from_slice(&rnd[..32]);
+        }
         let static_sk = StaticSecret::from(sk_bytes);
         let static_pub = PublicKey::from(&static_sk);
 
@@ -171,33 +184,25 @@ impl WarpController {
         let mut hash = Self::b2s(&[&ck, identifier]);
         hash = Self::b2s(&[&hash, peer_pub.as_bytes()]);
 
-        // e
         ck = Self::hmac_b2s(&ck, eph_pub.as_bytes());
         ck = Self::hmac_b2s(&ck, &[0x01]);
         hash = Self::b2s(&[&hash, eph_pub.as_bytes()]);
 
-        // es
         let dh1 = eph_sk.diffie_hellman(&peer_pub);
         let (ck1, k1) = Self::kdf2(&ck, dh1.as_bytes());
         ck = ck1;
 
-        // s
         let nonce0 = Nonce::from([0u8; 12]);
         let enc_static = ChaCha20Poly1305::new((&k1).into())
             .encrypt(&nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
             .ok()?;
         hash = Self::b2s(&[&hash, &enc_static]);
 
-        // ss
         let dh2 = static_sk.diffie_hellman(&peer_pub);
-        let (ck2, k_ss) = Self::kdf2(&ck, dh2.as_bytes());
-        let _ = k_ss;
-
-        // psk (all-zero 32 bytes in standard WireGuard without PSK) -> KDF3(ck2, psk) -> (ck3, tau, k2)
+        let (ck2, _k_ss) = Self::kdf2(&ck, dh2.as_bytes());
         let (_ck3, tau, k2) = Self::kdf3(&ck2, &[0u8; 32]);
         hash = Self::b2s(&[&hash, &tau]);
 
-        // timestamp
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -226,14 +231,13 @@ impl WarpController {
         Some(pkt)
     }
 
-    pub fn probe_endpoint(ep: &str) -> Option<u32> {
+    pub fn probe_endpoint_with_key(ep: &str, client_priv_b64: Option<&str>) -> Option<u32> {
         let addr: SocketAddr = ep.parse().ok()?;
-        let pkt = Self::build_wg_handshake_packet()?;
+        let pkt = Self::build_wg_handshake_packet(client_priv_b64)?;
         let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-        sock.set_read_timeout(Some(Duration::from_millis(750))).ok()?;
-        sock.set_write_timeout(Some(Duration::from_millis(750))).ok()?;
+        sock.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+        sock.set_write_timeout(Some(Duration::from_millis(800))).ok()?;
 
-        // AmneziaWG Jc=2 junk packets + валидный 148-байтный Handshake Initiation
         let _ = sock.send_to(&[0x55u8; 56], addr);
         let _ = sock.send_to(&[0xaau8; 64], addr);
         let t0 = Instant::now();
@@ -248,15 +252,14 @@ impl WarpController {
         }
     }
 
-    // Этап 2: стресс-проверка 3 повторными рукопожатиями с 1280-байтными пакетами против ТСПУ-шейпинга
-    fn verify_anti_throttling(ep: &str) -> Option<u32> {
+    fn verify_anti_throttling(ep: &str, client_priv_b64: Option<&str>) -> Option<u32> {
         let addr: SocketAddr = ep.parse().ok()?;
         let mut total_rtt = 0u32;
         let mut ok_count = 0u32;
         for _ in 0..3 {
             let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-            sock.set_read_timeout(Some(Duration::from_millis(750))).ok()?;
-            let pkt = Self::build_wg_handshake_packet()?;
+            sock.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+            let pkt = Self::build_wg_handshake_packet(client_priv_b64)?;
             let _ = sock.send_to(&[0x33u8; 1280], addr);
             let _ = sock.send_to(&[0x77u8; 1280], addr);
             let t0 = Instant::now();
@@ -277,7 +280,7 @@ impl WarpController {
         }
     }
 
-    pub fn find_best_endpoint(exclude_ep: Option<&str>) -> Option<(u32, String)> {
+    pub fn find_best_endpoint(client_priv_b64: Option<&str>, exclude_ep: Option<&str>) -> Option<(u32, String)> {
         let high_ports = [8886u16, 8854, 8742, 8319, 7559, 7156, 4500, 1074, 894, 859];
         let mut rnd = [0u8; 256];
         read_urandom(&mut rnd);
@@ -296,12 +299,13 @@ impl WarpController {
             }
         }
 
-        // Этап 1: параллельный отбор узлов по реальному 92-байтному UDP-ответу WireGuard
+        let key_owned = client_priv_b64.map(|s| s.to_string());
         let (tx, rx) = mpsc::channel();
         for ep in candidates {
             let tx_c = tx.clone();
+            let k_c = key_owned.clone();
             thread::spawn(move || {
-                if let Some(rtt) = Self::probe_endpoint(&ep) {
+                if let Some(rtt) = Self::probe_endpoint_with_key(&ep, k_c.as_deref()) {
                     let _ = tx_c.send((rtt, ep));
                 }
             });
@@ -321,10 +325,9 @@ impl WarpController {
             }
         }
 
-        // Этап 2: анти-шейпинг тест для топ-6 кандидатов (3 из 3 ответов после 1280-байтных пакетов)
         let mut best: Option<(u32, String)> = None;
         for (_, ep) in passed.into_iter().take(6) {
-            if let Some(avg_rtt) = Self::verify_anti_throttling(&ep) {
+            if let Some(avg_rtt) = Self::verify_anti_throttling(&ep, client_priv_b64) {
                 if best.as_ref().map_or(true, |(b, _)| avg_rtt < *b) {
                     best = Some((avg_rtt, ep));
                 }
@@ -354,7 +357,7 @@ impl WarpController {
         let json: serde_json::Value = serde_json::from_slice(&curl.stdout).map_err(|e| e.to_string())?;
         let cfg = &json["config"]; let v4 = cfg["interface"]["addresses"]["v4"].as_str().unwrap_or("172.16.0.2"); let v6 = cfg["interface"]["addresses"]["v6"].as_str().unwrap_or("2606:4700:110::2");
         let peer_pub = cfg["peers"].get(0).and_then(|x| x["public_key"].as_str()).unwrap_or("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=");
-        let ep = Self::find_best_endpoint(None).map(|(_, e)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
+        let ep = Self::find_best_endpoint(Some(&privkey), None).map(|(_, e)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
         Ok(format!("[Interface]\nPrivateKey = {}\nAddress = {}/32, {}/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 0\nS2 = 0\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n", priv_key, v4, v6, peer_pub, ep))
     }
 }
