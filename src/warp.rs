@@ -2,7 +2,12 @@ use crate::zapret::ZapretHelper;
 use regex::Regex;
 use std::fs;
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use blake2::{Blake2s256, Digest};
+use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, ChaCha20Poly1305, Nonce};
+use x25519_dalek::{PublicKey, StaticSecret};
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -10,7 +15,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const WARP_PREFIXES: &[(u8, u8, u8)] = &[(188, 114, 96), (188, 114, 97), (188, 114, 99)];
+pub const WARP_PREFIXES: &[(u8, u8, u8)] = &[(188, 114, 96), (188, 114, 97), (188, 114, 98), (188, 114, 99), (162, 159, 192), (162, 159, 193), (162, 159, 195)];
 pub const WARP_PORTS: &[u16] = &[8886, 8854, 8742, 8319, 7559, 7281, 7156, 7152, 7103, 5956, 5279, 4500, 4233, 4198, 4177, 3854, 3581, 3476, 3138];
 fn read_urandom(buf: &mut [u8]) { if let Ok(mut f) = fs::File::open("/dev/urandom") { use std::io::Read; let _ = f.read_exact(buf); } }
 
@@ -94,30 +99,184 @@ impl WarpController {
         None
     }
 
-    pub fn probe_endpoint(ep: &str) -> Option<u32> {
-        let addr: SocketAddr = ep.parse().ok()?;
-        let tcp_addr = SocketAddr::new(addr.ip(), 443);
-        let t0 = Instant::now();
-        let stream = TcpStream::connect_timeout(&tcp_addr, Duration::from_millis(1000)).ok()?;
-        drop(stream);
-        let rtt = t0.elapsed().as_millis().max(1) as u32;
-        let bonus = if addr.port() == 8886 { 0 } else { 2 };
-        Some(rtt.saturating_add(bonus))
+    fn b2s(inputs: &[&[u8]]) -> [u8; 32] {
+        let mut h = Blake2s256::new();
+        for inp in inputs {
+            h.update(inp);
+        }
+        h.finalize().into()
     }
 
-    pub fn find_best_endpoint() -> Option<(u32, String)> {
-        let mut rnd = [0u8; 128];
+    fn hmac_b2s(key: &[u8], data: &[u8]) -> [u8; 32] {
+        let mut k_pad = [0u8; 64];
+        if key.len() > 64 {
+            k_pad[..32].copy_from_slice(&Self::b2s(&[key]));
+        } else {
+            k_pad[..key.len()].copy_from_slice(key);
+        }
+        let mut ipad = [0x36u8; 64];
+        let mut opad = [0x5cu8; 64];
+        for i in 0..64 {
+            ipad[i] ^= k_pad[i];
+            opad[i] ^= k_pad[i];
+        }
+        let inner = Self::b2s(&[&ipad, data]);
+        Self::b2s(&[&opad, &inner])
+    }
+
+    fn kdf2(key: &[u8], input: &[u8]) -> ([u8; 32], [u8; 32]) {
+        let prk = Self::hmac_b2s(key, input);
+        let t1 = Self::hmac_b2s(&prk, &[0x01]);
+        let mut in2 = [0u8; 33];
+        in2[..32].copy_from_slice(&t1);
+        in2[32] = 0x02;
+        let t2 = Self::hmac_b2s(&prk, &in2);
+        (t1, t2)
+    }
+
+    fn build_wg_handshake_packet() -> Option<[u8; 148]> {
+        let peer_pub_bytes = B64.decode("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=").ok()?;
+        let peer_pub_arr: [u8; 32] = peer_pub_bytes.try_into().ok()?;
+        let peer_pub = PublicKey::from(peer_pub_arr);
+
+        let mut rnd = [0u8; 68];
         read_urandom(&mut rnd);
-        let mut candidates = vec!["188.114.96.2:8886".to_string()];
-        for i in 0..30 {
-            let &(a, b, c) = WARP_PREFIXES.get((rnd.get(i * 3).copied().unwrap_or(1) as usize) % WARP_PREFIXES.len()).unwrap_or(&(188, 114, 96));
-            let host = (rnd.get(i * 3 + 1).copied().unwrap_or(1) % 253) + 1;
-            let &port = WARP_PORTS.get((rnd.get(i * 3 + 2).copied().unwrap_or(2) as usize) % WARP_PORTS.len()).unwrap_or(&8886);
+        let mut sk_bytes = [0u8; 32];
+        sk_bytes.copy_from_slice(&rnd[..32]);
+        let static_sk = StaticSecret::from(sk_bytes);
+        let static_pub = PublicKey::from(&static_sk);
+
+        let mut eph_bytes = [0u8; 32];
+        eph_bytes.copy_from_slice(&rnd[32..64]);
+        let eph_sk = StaticSecret::from(eph_bytes);
+        let eph_pub = PublicKey::from(&eph_sk);
+
+        let construction = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
+        let identifier = b"WireGuard v1 zx2c4 Jason@zx2c4.com";
+        let mut ck = Self::b2s(&[construction]);
+        let mut hash = Self::b2s(&[&ck, identifier]);
+        hash = Self::b2s(&[&hash, peer_pub.as_bytes()]);
+
+        // Ephemeral public key
+        ck = Self::hmac_b2s(&ck, eph_pub.as_bytes());
+        ck = Self::hmac_b2s(&ck, &[0x01]);
+        hash = Self::b2s(&[&hash, eph_pub.as_bytes()]);
+
+        // DH(eph_sk, peer_pub)
+        let dh1 = eph_sk.diffie_hellman(&peer_pub);
+        let (ck1, k1) = Self::kdf2(&ck, dh1.as_bytes());
+        ck = ck1;
+
+        let nonce0 = Nonce::from_slice(&[0u8; 12]);
+        let enc_static = ChaCha20Poly1305::new((&k1).into())
+            .encrypt(nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
+            .ok()?;
+        hash = Self::b2s(&[&hash, &enc_static]);
+
+        // DH(static_sk, peer_pub)
+        let dh2 = static_sk.diffie_hellman(&peer_pub);
+        let (ck2, k2) = Self::kdf2(&ck, dh2.as_bytes());
+        let _ = ck2;
+
+        // TAI64N timestamp (12 bytes)
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .wrapping_add(0x400000000000000a);
+        let mut tai = [0u8; 12];
+        tai[..8].copy_from_slice(&secs.to_be_bytes());
+        let enc_ts = ChaCha20Poly1305::new((&k2).into())
+            .encrypt(nonce0, Payload { msg: &tai, aad: &hash })
+            .ok()?;
+
+        let mut pkt = [0u8; 148];
+        pkt[0] = 1; // MessageHandshakeInitiation
+        pkt[4..8].copy_from_slice(&rnd[64..68]); // sender_index
+        pkt[8..40].copy_from_slice(eph_pub.as_bytes());
+        pkt[40..88].copy_from_slice(&enc_static);
+        pkt[88..116].copy_from_slice(&enc_ts);
+
+        // MAC1 = keyed BLAKE2s-128(key = BLAKE2s("mac1----" || peer_pub), msg = pkt[0..116])
+        let mac1_key = Self::b2s(&[b"mac1----", peer_pub.as_bytes()]);
+        use blake2::digest::{Mac, KeyInit as MacKeyInit};
+        type Blake2sMac128 = blake2::Blake2sMac<blake2::digest::consts::U16>;
+        let mut mac = <Blake2sMac128 as MacKeyInit>::new_from_slice(&mac1_key).ok()?;
+        mac.update(&pkt[..116]);
+        let mac1 = mac.finalize().into_bytes();
+        pkt[116..132].copy_from_slice(&mac1);
+        Some(pkt)
+    }
+
+    pub fn probe_endpoint(ep: &str) -> Option<u32> {
+        let addr: SocketAddr = ep.parse().ok()?;
+        let pkt = Self::build_wg_handshake_packet()?;
+        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.set_read_timeout(Some(Duration::from_millis(650))).ok()?;
+        sock.set_write_timeout(Some(Duration::from_millis(650))).ok()?;
+
+        // Отправляем 2 junk-пакета (имитация Jc=2) + реальный 148-байтный Handshake Initiation
+        let _ = sock.send_to(&[0x55u8; 56], addr);
+        let _ = sock.send_to(&[0xaau8; 64], addr);
+        let t0 = Instant::now();
+        sock.send_to(&pkt, addr).ok()?;
+
+        let mut buf = [0u8; 256];
+        let n = sock.recv(&mut buf).ok()?;
+        // Сервер WireGuard отвечает ровно 92-байтным Handshake Response (type = 2)
+        if n == 92 && buf[0] == 2 {
+            Some(t0.elapsed().as_millis().max(1) as u32)
+        } else {
+            None
+        }
+    }
+
+    // Этап 2: стресс-проверка 3 повторными рукопожатиями с крупными junk-пакетами 1280 байт против ТСПУ-шейпинга
+    fn verify_anti_throttling(ep: &str) -> Option<u32> {
+        let addr: SocketAddr = ep.parse().ok()?;
+        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.set_read_timeout(Some(Duration::from_millis(650))).ok()?;
+        let mut total_rtt = 0u32;
+        let mut ok_count = 0u32;
+        for _ in 0..3 {
+            let pkt = Self::build_wg_handshake_packet()?;
+            // Имитируем крупные MTU-пакеты (1280 байт), на которых ТСПУ режет частичный обход
+            let _ = sock.send_to(&[0x33u8; 1280], addr);
+            let _ = sock.send_to(&[0x77u8; 1280], addr);
+            let t0 = Instant::now();
+            if sock.send_to(&pkt, addr).is_ok() {
+                let mut buf = [0u8; 256];
+                if let Ok(n) = sock.recv(&mut buf) {
+                    if n == 92 && buf[0] == 2 {
+                        total_rtt += t0.elapsed().as_millis().max(1) as u32;
+                        ok_count += 1;
+                    }
+                }
+            }
+        }
+        // Требуем 100% (3 из 3) ответов без потерь после 1280-байтных пакетов
+        if ok_count == 3 {
+            Some(total_rtt / 3)
+        } else {
+            None
+        }
+    }
+
+    pub fn find_best_endpoint(exclude_ep: Option<&str>) -> Option<(u32, String)> {
+        let mut rnd = [0u8; 256];
+        read_urandom(&mut rnd);
+        let mut candidates = Vec::with_capacity(48);
+        for i in 0..48 {
+            let &(a, b, c) = WARP_PREFIXES.get((rnd[i * 3] as usize) % WARP_PREFIXES.len()).unwrap_or(&(188, 114, 96));
+            let host = (rnd[i * 3 + 1] % 253) + 1;
+            let &port = WARP_PORTS.get((rnd[i * 3 + 2] as usize) % WARP_PORTS.len()).unwrap_or(&8886);
             let ep = format!("{}:{}", Ipv4Addr::new(a, b, c, host), port);
             if !candidates.contains(&ep) {
                 candidates.push(ep);
             }
         }
+
+        // Этап 1: параллельный отбор узлов, реально отвечающих 92-байтным WireGuard Handshake Response по UDP
         let (tx, rx) = mpsc::channel();
         for ep in candidates {
             let tx_c = tx.clone();
@@ -128,18 +287,27 @@ impl WarpController {
             });
         }
         drop(tx);
+
         let mut passed: Vec<(u32, String)> = rx.into_iter().collect();
         if passed.is_empty() {
             return None;
         }
         passed.sort_by_key(|(rtt, _)| *rtt);
 
-        // Контрольный повторный замер топ-3 (как в warp.py)
+        if let Some(ex) = exclude_ep {
+            let without_ex: Vec<(u32, String)> = passed.iter().filter(|(_, ep)| ep != ex).cloned().collect();
+            if !without_ex.is_empty() {
+                passed = without_ex;
+            }
+        }
+
+        // Этап 2: анти-шейпинг тест для топ-5 кандидатов (отсеиваем частичный обход)
         let mut best: Option<(u32, String)> = None;
-        for (first_rtt, ep) in passed.into_iter().take(3) {
-            let final_rtt = Self::probe_endpoint(&ep).unwrap_or(first_rtt);
-            if best.as_ref().map_or(true, |(b, _)| final_rtt < *b) {
-                best = Some((final_rtt, ep));
+        for (_, ep) in passed.into_iter().take(5) {
+            if let Some(avg_rtt) = Self::verify_anti_throttling(&ep) {
+                if best.as_ref().map_or(true, |(b, _)| avg_rtt < *b) {
+                    best = Some((avg_rtt, ep));
+                }
             }
         }
         best

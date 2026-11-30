@@ -1,6 +1,6 @@
 [package]
 name = "stibnitewarp"
-version = "0.7.7"
+version = "0.7.8"
 edition = "2021"
 
 [dependencies]
@@ -14,6 +14,10 @@ dirs = "5.0"
 chrono = "0.4"
 regex = "1.11"
 libc = "0.2"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+blake2 = "0.11.0"
+chacha20poly1305 = "0.11.0"
+base64 = "0.23.1"
 
 [profile.release]
 opt-level = "z"
