@@ -9,11 +9,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build Ubuntu binary
+      - name: Build Ubuntu binary & AppImage
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libdbus-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libdbus-1-dev pkg-config wget desktop-file-utils libfuse2
           cargo build --release
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/512x512/apps AppDir/usr/share/applications
+          install -Dm755 target/release/stibnitewarp AppDir/usr/bin/stibnitewarp
+          install -Dm644 assets/icon.png AppDir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png
+          install -Dm644 assets/icon.png AppDir/stibnitewarp.png
+          install -Dm644 stibnitewarp.desktop AppDir/stibnitewarp.desktop
+          install -Dm644 stibnitewarp.desktop AppDir/usr/share/applications/stibnitewarp.desktop
+          wget -q https://github.com
+          chmod +x linuxdeploy-x86_64.AppImage
+          ARCH=x86_64 ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir --output appimage
+          mv StibniteWarp-*.AppImage StibniteWarp-x86_64.AppImage
       - name: Build Arch .pkg.tar.zst
         run: |
           docker run --rm --privileged -v "$PWD:/work" -e VER="${GITHUB_REF_NAME#v}" archlinux:latest bash -c ' 
@@ -22,16 +32,16 @@ jobs:
             useradd -m builder
             mkdir -p /home/builder/build
             cp -r /work/src /work/assets /work/Cargo.toml /work/Cargo.lock /work/stibnitewarp.desktop /work/stibnitewarp.install /work/LICENSE /home/builder/build/
-            printf "pkgname=stibnitewarp\npkgver=%s\npkgrel=1\npkgdesc=\"Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP\"\narch=(\"x86_64\")\nurl=\"https://github.com\"\nlicense=(\"MIT\")\ndepends=(\"gtk4\" \"pango\" \"dbus\" \"amneziawg-tools\" \"curl\" \"libnotify\")\ninstall=stibnitewarp.install\nbuild() { cd \"\$startdir\"; cargo build --release; }\npackage() { cd \"\$startdir\"; install -Dm755 target/release/stibnitewarp \"\$pkgdir/usr/bin/stibnitewarp\"; install -Dm644 assets/icon.png \"\$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png\"; install -Dm644 stibnitewarp.desktop \"\$pkgdir/usr/share/applications/stibnitewarp.desktop\"; install -Dm644 LICENSE \"\$pkgdir/usr/share/licenses/\$pkgname/LICENSE\"; }\n" "$VER" > /home/builder/build/PKGBUILD
+            printf "pkgname=stibnitewarp\npkgver=%s\npkgrel=1\npkgdesc=\"Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP\"\narch=(\"x86_64\")\nurl=\"https://github.com\"\nlicense=(\"MIT\")\ndepends=(\"gtk4\" \"pango\" \"dbus\" \"amneziawg-tools\" \"curl\" \"libnotify\")\noptions=(\x27!debug\x27)\ninstall=stibnitewarp.install\nbuild() { cd \"\$startdir\"; cargo build --release; }\npackage() { cd \"\$startdir\"; install -Dm755 target/release/stibnitewarp \"\$pkgdir/usr/bin/stibnitewarp\"; install -Dm644 assets/icon.png \"\$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png\"; install -Dm644 stibnitewarp.desktop \"\$pkgdir/usr/share/applications/stibnitewarp.desktop\"; install -Dm644 LICENSE \"\$pkgdir/usr/share/licenses/\$pkgname/LICENSE\"; }\n" "$VER" > /home/builder/build/PKGBUILD
             chown -R builder:builder /home/builder/build
             su - builder -c "cd /home/builder/build && PKGEXT=.pkg.tar.zst makepkg -fd --noconfirm"
             cp /home/builder/build/*.pkg.tar.zst /work/
           '
-          ls -lh target/release/stibnitewarp *.pkg.tar.zst
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           overwrite_files: true
           files: |
-            target/release/stibnitewarp
+            StibniteWarp-x86_64.AppImage
             *.pkg.tar.zst
+            target/release/stibnitewarp
