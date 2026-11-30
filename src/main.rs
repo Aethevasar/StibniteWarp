@@ -554,7 +554,7 @@ fn main() {
               let buf = tv_k.buffer(); let txt = buf.text(&buf.start_iter(), &buf.end_iter(), true).to_string();
               if let Err(e) = WarpController::validate_config(&txt) { h_k.set_text(&e); return; }
               h_k.set_text("Подбор лучшего Endpoint из пула..."); let (tx_k, rx_k) = mpsc::channel();
-              thread::spawn(move || { let _ = tx_k.send({ let cur = b_p.text(&b_p.start_iter(), &b_p.end_iter(), false).lines().find_map(|l| l.trim().strip_prefix("Endpoint").and_then(|r| r.trim().strip_prefix('=')).map(|v| v.trim().to_string())); WarpController::find_best_endpoint(cur.as_deref()) }); }); let tv2 = tv_k.clone(); let h2 = h_k.clone(); let lg2 = lg_k.clone(); let kb2 = kb.clone();
+              thread::spawn(move || { let _ = tx_k.send({ let cur = b_p.text(&b_p.start_iter(), &b_p.end_iter(), false).lines().find_map(|l| l.trim().strip_prefix("Endpoint").and_then(|r| r.trim().strip_prefix('=')).map(|v| v.trim().to_string())); WarpController::find_best_endpoint(None); }); let tv2 = tv_k.clone(); let h2 = h_k.clone(); let lg2 = lg_k.clone(); let kb2 = kb.clone();
               glib::timeout_add_local(Duration::from_millis(120), move || { if let Ok(res) = rx_k.try_recv() { kb2.set_sensitive(true); match res { Some((rtt, ep)) => { if let Ok(re) = regex::Regex::new(r"(?m)^(\s*Endpoint\s*=\s*)\S+:\d+") { let nt = re.replace(&txt, format!("${{1}}{}", ep)).to_string(); tv2.buffer().set_text(&nt); } let msg = format!("Подобран {} ({} мс). Нажмите Сохранить.", ep, rtt); h2.set_text(&msg); lg2(&msg); } None => h2.set_text("Endpoint из пула не ответил") } return glib::ControlFlow::Break; } glib::ControlFlow::Continue });
           });
         }

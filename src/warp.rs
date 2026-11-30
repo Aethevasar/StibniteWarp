@@ -5,7 +5,7 @@ use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use blake2::{Blake2s256, Digest};
-use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, ChaCha20Poly1305, Nonce};
+use chacha20poly1305::{aead::{Aead, Payload}, ChaCha20Poly1305, Nonce};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use std::os::unix::fs::PermissionsExt;
@@ -93,7 +93,7 @@ impl WarpController {
         let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if out.status.success() && code != "000" {
             let rtt = start.elapsed().as_millis().max(1) as u32;
-            let ep = Self::find_best_endpoint().map(|(_, e)| e).unwrap_or_else(|| format!("{}:2408", ip));
+            let ep = Self::find_best_endpoint(None).map(|(_, e)| e).unwrap_or_else(|| format!("{}:2408", ip));
             return Some((rtt, ep));
         }
         None
@@ -167,7 +167,7 @@ impl WarpController {
         let (ck1, k1) = Self::kdf2(&ck, dh1.as_bytes());
         ck = ck1;
 
-        let nonce0 = Nonce::from_slice(&[0u8; 12]);
+        let nonce0 = Nonce::from([0u8; 12]);
         let enc_static = ChaCha20Poly1305::new((&k1).into())
             .encrypt(nonce0, Payload { msg: static_pub.as_bytes(), aad: &hash })
             .ok()?;
@@ -334,7 +334,7 @@ impl WarpController {
         let json: serde_json::Value = serde_json::from_slice(&curl.stdout).map_err(|e| e.to_string())?;
         let cfg = &json["config"]; let v4 = cfg["interface"]["addresses"]["v4"].as_str().unwrap_or("172.16.0.2"); let v6 = cfg["interface"]["addresses"]["v6"].as_str().unwrap_or("2606:4700:110::2");
         let peer_pub = cfg["peers"].get(0).and_then(|x| x["public_key"].as_str()).unwrap_or("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=");
-        let ep = Self::find_best_endpoint().map(|(_, e)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
+        let ep = Self::find_best_endpoint(None).map(|(_, e)| e).unwrap_or_else(|| "188.114.96.2:8886".into());
         Ok(format!("[Interface]\nPrivateKey = {}\nAddress = {}/32, {}/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 0\nS2 = 0\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {}\nPersistentKeepalive = 25\n", priv_key, v4, v6, peer_pub, ep))
     }
 }
