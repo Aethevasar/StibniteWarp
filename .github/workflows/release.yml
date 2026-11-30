@@ -58,10 +58,10 @@ jobs:
           build() { cd /home/builder/build; cargo build --release; }
           package() {
             cd /home/builder/build
-            install -Dm755 target/release/stibnitewarp "$pkgdir/usr/bin/stibnitewarp"
-            install -Dm644 assets/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png"
-            install -Dm644 stibnitewarp.desktop "$pkgdir/usr/share/applications/stibnitewarp.desktop"
-            install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+            install -Dm755 target/release/stibnitewarp "/home/builder/build/pkg/stibnitewarp/usr/bin/stibnitewarp"
+            install -Dm644 assets/icon.png "/home/builder/build/pkg/stibnitewarp/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png"
+            install -Dm644 stibnitewarp.desktop "/home/builder/build/pkg/stibnitewarp/usr/share/applications/stibnitewarp.desktop"
+            install -Dm644 LICENSE "/home/builder/build/pkg/stibnitewarp/usr/share/licenses/stibnitewarp/LICENSE"
           }
           PKGBUILD_EOF
             sed -i "s/^          //; s/VER_PLACEHOLDER/$VER/" /home/builder/build/PKGBUILD
