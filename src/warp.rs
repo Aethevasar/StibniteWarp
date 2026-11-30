@@ -5,7 +5,7 @@ use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use blake2::{Blake2s256, Digest};
-use chacha20poly1305::{aead::{Aead, Payload}, ChaCha20Poly1305, Nonce};
+use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, ChaCha20Poly1305, Nonce};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use std::os::unix::fs::PermissionsExt;
@@ -93,7 +93,7 @@ impl WarpController {
         let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if out.status.success() && code != "000" {
             let rtt = start.elapsed().as_millis().max(1) as u32;
-            let ep = Self::find_best_endpoint(None, None).map(|(_, e)| e).unwrap_or_else(|| format!("{}:2408", ip));
+            let ep = Self::find_best_endpoint(None, None).map(|(_, e, _)| e).unwrap_or_else(|| format!("{}:2408", ip));
             return Some((rtt, ep));
         }
         None
@@ -278,7 +278,7 @@ impl WarpController {
         p[8..10].copy_from_slice(&[64, 6]);
         p[12..16].copy_from_slice(&src);
         p[16..20].copy_from_slice(&dst);
-        let mut s_ip: u32 = p[..20].chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as u32).sum();
+        let mut s_ip: u32 = p[..20].chunks(2).map(|c| u16::from_be_bytes([*c.first().unwrap_or(&0), *c.get(1).unwrap_or(&0)]) as u32).sum();
         while (s_ip >> 16) != 0 { s_ip = (s_ip & 0xffff) + (s_ip >> 16); }
         p[10..12].copy_from_slice(&(!(s_ip as u16)).to_be_bytes());
 
@@ -291,14 +291,13 @@ impl WarpController {
         p[40..].copy_from_slice(data);
 
         let tlen = (20 + data.len()) as u16;
-        let mut s_tcp: u32 = u16::from_be_bytes([src[0], src[1]]) as u32
-            + u16::from_be_bytes([src[2], src[3]]) as u32
-            + u16::from_be_bytes([dst[0], dst[1]]) as u32
-            + u16::from_be_bytes([dst[2], dst[3]]) as u32
+        let mut s_tcp: u32 = u16::from_be_bytes([*src.first().unwrap_or(&0), *src.get(1).unwrap_or(&0)]) as u32
+            + u16::from_be_bytes([*src.get(2).unwrap_or(&0), *src.get(3).unwrap_or(&0)]) as u32
+            + u16::from_be_bytes([*dst.first().unwrap_or(&0), *dst.get(1).unwrap_or(&0)]) as u32
+            + u16::from_be_bytes([*dst.get(2).unwrap_or(&0), *dst.get(3).unwrap_or(&0)]) as u32
             + 6 + tlen as u32;
         for c in p[20..].chunks(2) {
-            let lo = if c.len() == 2 { c[1] } else { 0 };
-            s_tcp += u16::from_be_bytes([c[0], lo]) as u32;
+            s_tcp += u16::from_be_bytes([*c.first().unwrap_or(&0), *c.get(1).unwrap_or(&0)]) as u32;
         }
         while (s_tcp >> 16) != 0 { s_tcp = (s_tcp & 0xffff) + (s_tcp >> 16); }
         p[36..38].copy_from_slice(&(!(s_tcp as u16)).to_be_bytes());
@@ -319,8 +318,8 @@ impl WarpController {
         let rtt = t0.elapsed().as_millis().max(1) as u32;
         let (peer_idx, send_key, recv_key) = Self::derive_transport_keys(&rbuf[..n], &eph_sk, client_priv_b64, ck2, hash)?;
 
-        let src =;
-        let dst =;
+        let src = Ipv4Addr::new(172, 16, 0, 2).octets();
+        let dst = Ipv4Addr::new(1, 1, 1, 1).octets();
         let mut rp = [0u8; 2];
         read_urandom(&mut rp);
         let sport = 40000 + (u16::from_le_bytes(rp) % 20000);
