@@ -1,6 +1,6 @@
 pkgbase = stibnitewarp
 	pkgdesc = Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP with Zapret DPI bypass
-	pkgver = 0.7.4
+	pkgver = 0.7.5
 	pkgrel = 1
 	url = https://github.com/Aethevasar/StibniteWarp
 	install = stibnitewarp.install
@@ -16,7 +16,7 @@ pkgbase = stibnitewarp
 	depends = curl
 	depends = libnotify
 	optdepends = zapret: DPI bypass before tunnel startup
-	source = stibnitewarp-0.7.4.tar.gz::https://github.com/Aethevasar/StibniteWarp/archive/refs/tags/v0.7.4.tar.gz
-	sha256sums = 12a5a973c18b13ec2a99764b68debdd95f1319bf7adfe645e9a44f7a829d78da
+	source = stibnitewarp-0.7.5.tar.gz::https://github.com/Aethevasar/StibniteWarp/archive/refs/tags/v0.7.5.tar.gz
+	sha256sums = 4737399a2567cfc0e80b23b3674e87a065f227a816ed882be12cc78166b37848
 
 pkgname = stibnitewarp
