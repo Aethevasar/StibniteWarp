@@ -29,8 +29,9 @@ sudo pacman -U stibnitewarp-*-x86_64.pkg.tar.zst
 **Способ 2 — Сборка из исходников:**
 
 ~~~bash
-yay -S amneziawg-go
-sudo pacman -S --needed git base-devel rust gtk4 pango dbus curl libnotify && git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
+sudo pacman -S --needed git base-devel rust gtk4 pango dbus curl libnotify
+yay -S --needed amneziawg-tools amneziawg-go
+git clone https://github.com/Aethevasar/StibniteWarp /tmp/stibnitewarp && cd /tmp/stibnitewarp && makepkg -si && rm -rf /tmp/stibnitewarp
 ~~~
 
 ### Debian / Ubuntu / Linux Mint
