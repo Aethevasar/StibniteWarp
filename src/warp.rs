@@ -248,39 +248,6 @@ impl WarpController {
         ChaCha20Poly1305::new(recv_key.into()).decrypt(&Nonce::from(nb), Payload { msg: &pkt[16..], aad: &[] }).ok()
     }
 
-    pub fn probe_endpoint_with_key(ep: &str, client_priv_b64: Option<&str>) -> Option<u32> {
-        let addr: SocketAddr = ep.parse().ok()?;
-        let pkt = Self::build_wg_handshake_full(client_priv_b64)?.0;
-        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-        sock.set_read_timeout(Some(Duration::from_millis(850))).ok()?;
-        sock.set_write_timeout(Some(Duration::from_millis(850))).ok()?;
-
-        // AmneziaWG Jc=4 (40..70 байт) junk-пакеты перед стартом сессии — сбивают сигнатурный фильтр ТСПУ на 148-байтный пакет
-        let mut jrnd = [0u8; 280];
-        read_urandom(&mut jrnd);
-        for j in 0..4 {
-            let jlen = 40 + ((jrnd[j] as usize) % 31);
-            let _ = sock.send_to(&jrnd[j * 64..j * 64 + jlen], addr);
-        }
-        let mut jrnd = [0u8; 280];
-        read_urandom(&mut jrnd);
-        for j in 0..4 {
-            let jlen = 40 + ((jrnd.get(j).copied().unwrap_or(0) as usize) % 31);
-            let _ = sock.send_to(&jrnd[j * 64..j * 64 + jlen], addr);
-        }
-        let t0 = Instant::now();
-        sock.send_to(&pkt, addr).ok()?;
-
-        let mut buf = [0u8; 256];
-        let n = sock.recv(&mut buf).ok()?;
-        if n == 92 && buf.first() == Some(&2) {
-            Some(t0.elapsed().as_millis().max(1) as u32)
-        } else {
-            None
-        }
-    }
-
-    // Этап 2: стресс-проверка 3 повторными рукопожатиями с 1280-байтными пакетами против ТСПУ-шейпинга
     fn build_ipv4_udp(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
         let udp_len = (8 + payload.len()) as u16;
         let tot_len = (20 + udp_len) as u16;
@@ -346,55 +313,36 @@ impl WarpController {
         read_urandom(&mut rp);
         let sport = 42000 + (u16::from_le_bytes(rp) % 18000);
         let mut tx = 0u64;
-
-        let q_id = Self::dns_id_server_query(0x1337);
-        let ip_id = Self::build_ipv4_udp(src, dst, sport, 53, &q_id);
-        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &ip_id)?, addr).ok()?;
-        tx += 1;
-
         let mut buf = [0u8; 2048];
-        let mut colo = String::new();
-        let dl1 = Instant::now() + Duration::from_millis(1800);
-        while Instant::now() < dl1 {
-            let Ok(rn) = sock.recv(&mut buf) else { break };
-            let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
-            if ip.len() >= 42 && ip.get(9) == Some(&17) {
-                let dns_payload = &ip[28..];
-                if dns_payload.len() > 14 && dns_payload.get(0..2) == Some(&0x1337u16.to_be_bytes()) {
-                    if let Some(&tlen) = dns_payload.get(dns_payload.len().saturating_sub(4)) {
-                        if tlen == 3 {
-                            if let Some(code) = dns_payload.get(dns_payload.len() - 3..) {
-                                if code.iter().all(|b| b.is_ascii_uppercase()) {
-                                    colo = String::from_utf8_lossy(code).to_string();
-                                }
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        if colo.is_empty() { return None; }
-        let ru_colos = ["DME", "SVO", "VKO", "LED", "SVX", "KJA", "OVB", "ROV", "KRR", "UFA", "KZN"];
-        if ru_colos.contains(&colo.as_str()) { return None; }
 
+        // Прогоняем 38 крупных EDNS0 TXT-запросов (CLASS=IN) по одному сокету (> 22 КБ входящих данных против 16КБ-блока ТСПУ)
         let mut got_bytes = 0usize;
-        let dl2 = Instant::now() + Duration::from_millis(3200);
+        let mut ok_replies = 0u32;
+        let dl = Instant::now() + Duration::from_millis(3400);
         for i in 0..38u16 {
-            if Instant::now() >= dl2 { break; }
+            if Instant::now() >= dl { break; }
             let q_bulk = Self::dns_bulk_txt_query(0x2000 + i);
             let ip_bulk = Self::build_ipv4_udp(src, dst, sport, 53, &q_bulk);
-            if sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &ip_bulk)?, addr).is_err() { break; }
+            if sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &ip_bulk)?, addr).is_err() {
+                break;
+            }
             tx += 1;
             if let Ok(rn) = sock.recv(&mut buf) {
                 if let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) {
                     if ip.len() >= 42 && ip.get(9) == Some(&17) {
                         got_bytes += ip.len();
+                        ok_replies += 1;
                     }
                 }
             }
         }
-        if got_bytes >= 22000 { Some((rtt, colo)) } else { None }
+
+        if got_bytes >= 22000 && ok_replies >= 25 {
+            let kb = got_bytes / 1024;
+            Some((rtt, format!("E2E {}КБ OK", kb)))
+        } else {
+            None
+        }
     }
 
     fn probe_tcp_443(ep: &str) -> Option<u32> {
