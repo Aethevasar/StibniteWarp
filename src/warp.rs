@@ -384,37 +384,41 @@ Connection: keep-alive
         let colo = txt.lines().find_map(|l| l.strip_prefix("colo=")).unwrap_or("").trim().to_string();
         if loc.is_empty() || loc == "RU" { return None; }
 
-        let req2 = b"GET /__down?bytes=65536 HTTP/1.1
+        let req2 = b"GET /cdn-cgi/trace HTTP/1.1
 Host: ://cloudflare.com
-Connection: close
+Connection: keep-alive
 
 ";
-        sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x18, req2))?, addr).ok()?;
-        tx += 1;
-
         let mut got = 0usize;
-        let dl3 = Instant::now() + Duration::from_millis(3200);
-        while Instant::now() < dl3 && got < 60000 {
-            let Ok(rn) = sock.recv(&mut buf) else { break };
-            let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
-            if ip.len() >= 40 && ip.get(9) == Some(&6) {
-                let iplen = u16::from_be_bytes([*ip.get(2)?, *ip.get(3)?]) as usize;
-                let hlen = ((*ip.get(32)? >> 4) as usize) * 4;
-                if iplen >= 20 + hlen && ip.len() >= iplen {
-                    let seg = u32::from_be_bytes(ip[24..28].try_into().ok()?);
-                    let d = &ip[20 + hlen..iplen];
-                    if !d.is_empty() {
-                        s_seq = seg.wrapping_add(d.len() as u32);
-                        got += d.len();
-                        if got % 4096 < 1500 {
-                            let _ = sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq.wrapping_add(req2.len() as u32), s_seq, 0x10, &[]))?, addr);
+        let dl3 = Instant::now() + Duration::from_millis(3500);
+        for _ in 0..22 {
+            if Instant::now() >= dl3 { break; }
+            let p_req = Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x18, req2);
+            if sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &p_req)?, addr).is_err() { break; }
+            tx += 1;
+            seq = seq.wrapping_add(req2.len() as u32);
+            let step_dl = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < step_dl {
+                let Ok(rn) = sock.recv(&mut buf) else { break };
+                let Some(ip) = Self::wg_decrypt_transport(&buf[..rn], &recv_key) else { continue };
+                if ip.len() >= 40 && ip.get(9) == Some(&6) {
+                    let iplen = u16::from_be_bytes([*ip.get(2)?, *ip.get(3)?]) as usize;
+                    let hlen = ((*ip.get(32)? >> 4) as usize) * 4;
+                    if iplen >= 20 + hlen && ip.len() >= iplen {
+                        let seg = u32::from_be_bytes(ip[24..28].try_into().ok()?);
+                        let d = &ip[20 + hlen..iplen];
+                        if !d.is_empty() {
+                            s_seq = seg.wrapping_add(d.len() as u32);
+                            got += d.len();
+                            let _ = sock.send_to(&Self::wg_encrypt_transport(peer_idx, tx, &send_key, &Self::build_ipv4_tcp(src, dst, sport, 80, seq, s_seq, 0x10, &[]))?, addr);
                             tx += 1;
+                            if d.windows(5).any(|w| w == b"colo=") { break; }
                         }
                     }
                 }
             }
         }
-        if got >= 60000 {
+        if got >= 24000 {
             let tag = if colo.is_empty() { loc } else { format!("{}/{}", loc, colo) };
             Some((rtt, tag))
         } else {
