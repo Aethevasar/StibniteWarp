@@ -319,7 +319,7 @@ impl WarpController {
         let (peer_idx, send_key, recv_key) = Self::derive_transport_keys(&rbuf[..n], &eph_sk, client_priv_b64, ck2, hash)?;
 
         let src = Ipv4Addr::new(172, 16, 0, 2).octets();
-        let dst = Ipv4Addr::new(1, 1, 1, 1).octets();
+        let dst = Ipv4Addr::new(104, 16, 132, 229).octets();
         let mut rp = [0u8; 2];
         read_urandom(&mut rp);
         let sport = 40000 + (u16::from_le_bytes(rp) % 20000);
