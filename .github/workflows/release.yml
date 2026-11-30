@@ -31,13 +31,6 @@ jobs:
           chown -R builder:builder .
       - name: Build Arch package
         run: |
-          su builder -c "cargo build --release"
-          mkdir -p pkg/usr/bin pkg/usr/share/icons/hicolor/512x512/apps pkg/usr/share/applications pkg/usr/share/licenses/stibnitewarp
-          install -Dm755 target/release/stibnitewarp pkg/usr/bin/stibnitewarp
-          install -Dm644 assets/icon.png pkg/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png
-          install -Dm644 stibnitewarp.desktop pkg/usr/share/applications/stibnitewarp.desktop
-          install -Dm644 LICENSE pkg/usr/share/licenses/stibnitewarp/LICENSE
-          VER=$(grep -m1 "^version" Cargo.toml | cut -d\" -f2)
           su builder -c "mkdir -p /tmp/makepkg && cp PKGBUILD stibnitewarp.install stibnitewarp.desktop LICENSE /tmp/makepkg/ && cp -r src assets Cargo.toml Cargo.lock /tmp/makepkg/ && sed -i \"s|source=.*|source=()|; s|sha256sums=.*|sha256sums=()|; s|cd \\"\\$srcdir/StibniteWarp-\\$pkgver\\"|cd \\"\\$startdir\\"|g\" /tmp/makepkg/PKGBUILD && cd /tmp/makepkg && makepkg -f"
           cp /tmp/makepkg/stibnitewarp-*.pkg.tar.zst .
       - name: Upload Arch package
