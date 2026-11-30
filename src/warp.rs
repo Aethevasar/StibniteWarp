@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const WARP_PREFIXES: &[(u8, u8, u8)] = &[(188, 114, 96), (188, 114, 97), (188, 114, 98), (188, 114, 99)];
+pub const WARP_PREFIXES: &[(u8, u8, u8)] = &[(188, 114, 96), (188, 114, 97), (188, 114, 99)];
 pub const WARP_PORTS: &[u16] = &[8886, 8854, 8742, 8319, 7559, 7281, 7156, 7152, 7103, 5956, 5279, 4500, 4233, 4198, 4177, 3854, 3581, 3476, 3138];
 fn read_urandom(buf: &mut [u8]) { if let Ok(mut f) = fs::File::open("/dev/urandom") { use std::io::Read; let _ = f.read_exact(buf); } }
 
@@ -94,17 +94,28 @@ impl WarpController {
         None
     }
 
-    pub fn probe_endpoint(ep: &str) -> Option<u32> {
-        let (host, _) = ep.trim().rsplit_once(':')?;
-        let ip: Ipv4Addr = host.parse().ok()?;
-        let addr = SocketAddr::from((ip, 443));
-        let start = Instant::now();
-        TcpStream::connect_timeout(&addr, Duration::from_millis(900)).ok()?;
-        Some(start.elapsed().as_millis().max(1) as u32)
+    pub fn probe_endpoint(ep: &str) -> Option<(String, u128)> {
+    let addr: SocketAddr = ep.parse().ok()?;
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.set_read_timeout(Some(Duration::from_millis(550))).ok()?;
+    sock.set_write_timeout(Some(Duration::from_millis(550))).ok()?;
+    // 148-байтный WireGuard Handshake Initiation (type=1) — режется ТСПУ на закрытых портах и вызывает ответ на открытых
+    let mut pkt = [0u8; 148];
+    pkt[0] = 1;
+    let t0 = Instant::now();
+    sock.send_to(&pkt, addr).ok()?;
+    let mut buf = [0u8; 128];
+    let n = sock.recv(&mut buf).ok()?;
+    if n > 0 {
+        Some((ep.to_string(), t0.elapsed().as_millis()))
+    } else {
+        None
     }
-    pub fn find_best_endpoint() -> Option<(u32, String)> {
+}
+
+pub fn find_best_endpoint() -> Option<(u32, String)> {
         let mut rnd = [0u8; 128]; read_urandom(&mut rnd);
-        let mut candidates = vec!["188.114.96.2:8886".to_string(), "188.114.97.2:7559".to_string(), "188.114.98.2:7156".to_string(), "188.114.99.2:8854".to_string()];
+        let mut candidates = vec!["188.114.96.2:8886".to_string(), "188.114.96.3:8886".to_string(), "188.114.96.1:8886".to_string(), "188.114.97.2:8886".to_string()];
         for i in 0..34 {
             let &(a, b, c) = WARP_PREFIXES.get((rnd.get(i * 3).copied().unwrap_or(1) as usize) % WARP_PREFIXES.len()).unwrap_or(&(162, 159, 195));
             let host = (rnd.get(i * 3 + 1).copied().unwrap_or(1) % 253) + 1;
