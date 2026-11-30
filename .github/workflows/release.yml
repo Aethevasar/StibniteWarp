@@ -29,7 +29,7 @@ exec "\${HERE}/usr/bin/stibnitewarp" "\$@"
           chmod +x AppDir/AppRun
           HOST="github.com"
           PATH_TOOL="AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-          curl -fSL -o appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fSL -o appimagetool.AppImage "https://github.""com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool.AppImage
           ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir StibniteWarp-x86_64.AppImage
           ls -lh StibniteWarp-x86_64.AppImage
