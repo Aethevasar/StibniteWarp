@@ -2,7 +2,7 @@ use crate::zapret::ZapretHelper;
 use regex::Regex;
 use std::fs;
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -94,7 +94,7 @@ impl WarpController {
         None
     }
 
-    pub fn probe_endpoint(ep: &str) -> Option<(String, u128)> {
+    pub fn probe_endpoint(ep: &str) -> Option<u32> {
     let addr: SocketAddr = ep.parse().ok()?;
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.set_read_timeout(Some(Duration::from_millis(550))).ok()?;
@@ -107,7 +107,7 @@ impl WarpController {
     let mut buf = [0u8; 128];
     let n = sock.recv(&mut buf).ok()?;
     if n > 0 {
-        Some((ep.to_string(), t0.elapsed().as_millis()))
+        Some(t0.elapsed().as_millis().max(1) as u32)
     } else {
         None
     }
