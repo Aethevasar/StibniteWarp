@@ -476,16 +476,20 @@ fn main() {
         }
 
         let was_healthy = Rc::new(RefCell::new(false));
-        let refresh_ui = { let ctrl_r = ctrl.clone(); let st_r = st.clone(); let sc_r = status_canvas.clone(); let pl_r = prof_lbl.clone(); let pv_r = prev_btn.clone(); let nx_r = next_btn.clone(); let b_r = busy.clone(); let wh_r = was_healthy.clone(); let cfg_r = cfg.clone(); let lg_r = add_log.clone();
+        let fail_streak = Rc::new(RefCell::new(0u8));
+        let refresh_ui = { let ctrl_r = ctrl.clone(); let st_r = st.clone(); let sc_r = status_canvas.clone(); let pl_r = prof_lbl.clone(); let pv_r = prev_btn.clone(); let nx_r = next_btn.clone(); let b_r = busy.clone(); let wh_r = was_healthy.clone(); let fs_r = fail_streak.clone(); let cfg_r = cfg.clone(); let lg_r = add_log.clone();
             move || {
                 if *b_r.borrow() { return; } let c = ctrl_r.borrow(); let list = c.list_configs(); let idx = list.iter().position(|x| x == &c.interface).unwrap_or(0); let conn = c.is_connected();
                 pv_r.set_sensitive(!conn && idx > 0 && list.len() > 1); nx_r.set_sensitive(!conn && idx + 1 < list.len()); pl_r.set_text(&format!("{}.conf", c.interface));
                 let (hs, ping) = if conn { c.check_health() } else { (false, None) }; let mut s = st_r.borrow_mut();
                 if conn && hs {
                     *wh_r.borrow_mut() = true;
+                    *fs_r.borrow_mut() = 0;
                     s.status_state = "connected".into(); s.status_text = match ping { Some(p) => format!("Активен ({}) • {} мс", c.interface, p), None => format!("Активен ({})", c.interface) };
                 } else if conn {
-                    if *wh_r.borrow() {
+                    let mut st_cnt = fs_r.borrow_mut();
+                    *st_cnt = st_cnt.saturating_add(1);
+                    if *wh_r.borrow() && *st_cnt >= 3 {
                         *wh_r.borrow_mut() = false;
                         lg_r(&format!("Потеряна связь с туннелем {}", c.interface));
                         send_notify(cfg_r.borrow().notifications, "Потеряна связь VPN", &format!("Туннель {} не отвечает", c.interface));
@@ -493,6 +497,7 @@ fn main() {
                     s.status_state = "warning".into(); s.status_text = format!("Нет ответа ({})", c.interface);
                 } else {
                     *wh_r.borrow_mut() = false;
+                    *fs_r.borrow_mut() = 0;
                     s.status_state = "disconnected".into(); s.status_text = format!("Отключено ({})", c.interface);
                 }
                 sc_r.queue_draw(); tray_handle.update(|t| t.connected = conn && hs);
