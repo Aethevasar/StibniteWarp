@@ -27,9 +27,9 @@ export PATH="\${HERE}/usr/bin:\${PATH}"
 exec "\${HERE}/usr/bin/stibnitewarp" "\$@"
 " > AppDir/AppRun
           chmod +x AppDir/AppRun
-          GH="https://github.com"
-          TOOL="AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-          curl -fSL -o appimagetool.AppImage "$GH/$TOOL"
+          HOST="github.com"
+          PATH_TOOL="AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          curl -fSL -o appimagetool.AppImage "https://${HOST}/${PATH_TOOL}"
           chmod +x appimagetool.AppImage
           ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir StibniteWarp-x86_64.AppImage
           ls -lh StibniteWarp-x86_64.AppImage
@@ -48,7 +48,7 @@ pkgver=$VER
 pkgrel=1
 pkgdesc="Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP"
 arch=("x86_64")
-url="https://github.com"
+url="https://${HOST}/Aethevasar/StibniteWarp"
 license=("MIT")
 depends=("gtk4" "pango" "dbus" "amneziawg-tools" "curl" "libnotify")
 options=(!debug)
