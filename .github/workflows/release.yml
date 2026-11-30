@@ -24,15 +24,16 @@ jobs:
       image: archlinux:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install build deps
+      - name: Install deps and build pkg
         run: |
           pacman -Syu --noconfirm --needed base-devel rust cargo gtk4 pango dbus curl libnotify pkgconf
           useradd -m builder
-          chown -R builder:builder .
-      - name: Build Arch package
-        run: |
-          su builder -c "mkdir -p /tmp/makepkg && cp PKGBUILD stibnitewarp.install stibnitewarp.desktop LICENSE /tmp/makepkg/ && cp -r src assets Cargo.toml Cargo.lock /tmp/makepkg/ && sed -i \"s|source=.*|source=()|; s|sha256sums=.*|sha256sums=()|; s|cd \\"\\$srcdir/StibniteWarp-\\$pkgver\\"|cd \\"\\$startdir\\"|g\" /tmp/makepkg/PKGBUILD && cd /tmp/makepkg && makepkg -f"
-          cp /tmp/makepkg/stibnitewarp-*.pkg.tar.zst .
+          mkdir -p /home/builder/build
+          cp -r src assets Cargo.toml Cargo.lock stibnitewarp.desktop stibnitewarp.install LICENSE /home/builder/build/
+          printf "pkgname=stibnitewarp\npkgver=%s\npkgrel=1\npkgdesc=\"Lightweight GTK4 & Rust client for AmneziaWG / Cloudflare WARP\"\narch=(\"x86_64\")\nurl=\"https://github.com\"\nlicense=(\"MIT\")\ndepends=(\"gtk4\" \"pango\" \"dbus\" \"amneziawg-tools\" \"curl\" \"libnotify\")\ninstall=stibnitewarp.install\nbuild() { cd \"\$startdir\"; cargo build --release --locked; }\npackage() { cd \"\$startdir\"; install -Dm755 target/release/stibnitewarp \"\$pkgdir/usr/bin/stibnitewarp\"; install -Dm644 assets/icon.png \"\$pkgdir/usr/share/icons/hicolor/512x512/apps/stibnitewarp.png\"; install -Dm644 stibnitewarp.desktop \"\$pkgdir/usr/share/applications/stibnitewarp.desktop\"; install -Dm644 LICENSE \"\$pkgdir/usr/share/licenses/\$pkgname/LICENSE\"; }\n" "${GITHUB_REF_NAME#v}" > /home/builder/build/PKGBUILD
+          chown -R builder:builder /home/builder/build
+          su builder -c "cd /home/builder/build && makepkg -f --noconfirm"
+          cp /home/builder/build/stibnitewarp-*.pkg.tar.zst .
       - name: Upload Arch package
         uses: softprops/action-gh-release@v2
         with:
