@@ -70,7 +70,7 @@ impl WarpController {
         if self.use_zapret { let _ = self.zapret.ensure_started(); }
         let p_str = path.to_string_lossy().to_string();
         if self.is_connected() { let _ = Self::run_privileged(&["/usr/bin/awg-quick", "down", &p_str]); }
-        let _ = Command::new("sudo").args(["-n", "/usr/bin/resolvconf", "-u"]).output(); Self::run_privileged(&["/usr/bin/awg-quick", "up", &p_str])?;
+        let _ = Self::run_privileged(&["/usr/bin/resolvconf", "-f", "-u"]); Self::run_privileged(&["/usr/bin/awg-quick", "up", &p_str])?;
         for _ in 0..4 { let (hs, ping) = self.check_health(); if hs { return Ok((true, ping)); } thread::sleep(Duration::from_secs(1)); }
         Ok((false, None))
     }
